@@ -1,0 +1,247 @@
+/* Design tokens: one palette for the whole app and the editor theme. */
+:root {
+  /* Neutral graphite surfaces, from the deepest to the most raised. */
+  --bg-0: #121315;
+  --bg-1: #17181b;
+  --bg-2: #1b1c1f;
+  --bg-3: #232428;
+  --bg-4: #2b2d31;
+  --bg-5: #35373c;
+
+  --line: rgba(255, 255, 255, 0.07);
+  --line-2: rgba(255, 255, 255, 0.1);
+  --line-3: rgba(255, 255, 255, 0.17);
+
+  --text: #e3e4e6;
+  --text-2: #b3b5ba;
+  --muted: #7c7f87;
+  --faint: #4f5258;
+
+  /* One accent, only for focus, selection and the active item. */
+  --accent: #4d8ef7;
+  --accent-strong: #3b7be4;
+  --accent-soft: rgba(77, 142, 247, 0.16);
+  --accent-softer: rgba(77, 142, 247, 0.08);
+  --accent-line: rgba(77, 142, 247, 0.5);
+  --on-accent: #ffffff;
+
+  --green: #6cc08f;
+  --yellow: #e2bd68;
+  --red: #ef7477;
+  --orange: #eb9b5c;
+  --cyan: #63bfd3;
+  --pink: #dd8fc4;
+  --error: var(--red);
+  --add-bg: rgba(108, 192, 143, 0.11);
+  --del-bg: rgba(239, 116, 119, 0.11);
+
+  --radius-sm: 3px;
+  --radius: 4px;
+  --radius-lg: 6px;
+  --radius-xl: 8px;
+
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --fast: 100ms var(--ease);
+
+  --font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  /* Fira Code is bundled with the app (@fontsource-variable/fira-code). */
+  --font-mono: "Fira Code Variable", "Fira Code", "Cascadia Code", Consolas, monospace;
+
+  color-scheme: dark;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Views are switched with the `hidden` attribute: no rule may override it. */
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-0);
+  color: var(--text);
+  overflow: hidden;
+}
+
+::selection {
+  background: rgba(77, 142, 247, 0.32);
+}
+
+/* Buttons start bare; components add the look they need. */
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  border-radius: var(--radius);
+  padding: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--fast),
+    color var(--fast),
+    border-color var(--fast),
+    opacity var(--fast);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+input,
+textarea,
+select {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-3);
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  padding: 6px 10px;
+  outline: none;
+  transition:
+    border-color var(--fast),
+    box-shadow var(--fast),
+    background-color var(--fast);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--muted);
+}
+
+input:focus,
+textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+input[type="checkbox"] {
+  accent-color: var(--accent-strong);
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* Standard buttons. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  background: var(--bg-4);
+  border: 1px solid var(--line-2);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-5);
+  border-color: var(--line-3);
+}
+
+.btn.primary {
+  background: var(--accent-strong);
+  border-color: transparent;
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent);
+}
+
+.btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-2);
+}
+
+.btn.ghost:hover:not(:disabled) {
+  background: var(--bg-4);
+  color: var(--text);
+}
+
+/* Square buttons that hold one icon. */
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--bg-4);
+  color: var(--text);
+}
+
+.icon-btn.on {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 6px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--text-2);
+  background: var(--bg-3);
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.error {
+  color: var(--error);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+/* Thin scrollbars that appear on hover of the scrolled area. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.07);
+  border: 3px solid transparent;
+  border-radius: 10px;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}

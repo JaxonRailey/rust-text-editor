@@ -1,0 +1,271 @@
+<script lang="ts">
+  import { ask } from "@tauri-apps/plugin-dialog";
+  import { SvelteSet } from "svelte/reactivity";
+  import {
+    baseName,
+    createDir,
+    createFile,
+    duplicateFile,
+    listDir,
+    movePath,
+    renamePath,
+    within,
+    type Entry,
+  } from "./api";
+  import ContextMenu, { type Item } from "./ContextMenu.svelte";
+  import NameInput from "./NameInput.svelte";
+  import type { Editing, Tree } from "./tree";
+  import TreeNode from "./TreeNode.svelte";
+
+  let {
+    root,
+    active,
+    version,
+    onopen,
+    onrenamed,
+    ondelete,
+    onchanged,
+    onerror,
+  }: {
+    root: string;
+    active: string | null;
+    version: number;
+    onopen: (path: string) => void;
+    onrenamed: (from: string, to: string) => void;
+    ondelete: (path: string, isDir: boolean) => void;
+    onchanged: () => void;
+    onerror: (message: string) => void;
+  } = $props();
+
+  let entries = $state<Entry[]>([]);
+  let error = $state("");
+  let editing = $state<Editing | null>(null);
+  let nameError = $state("");
+  let busy = false;
+  const expanded = new SvelteSet<string>();
+  let dragged: Entry | null = null;
+  let dropDir = $state<string | null>(null);
+
+  let menu: ContextMenu;
+
+  $effect(() => {
+    void version;
+    listDir(root).then(
+      (list) => ((entries = list), (error = "")),
+      (e) => (error = String(e)),
+    );
+  });
+
+  /** Shows the field for a new file, in the open folder unless told otherwise. */
+  export function newFile(dir = root) {
+    nameError = "";
+    editing = { kind: "create", dir, folder: false };
+  }
+
+  export function newFolder(dir = root) {
+    nameError = "";
+    editing = { kind: "create", dir, folder: true };
+  }
+
+  /** Open folders stay open under their new path. */
+  function moved(from: string, to: string) {
+    for (const path of [...expanded]) {
+      if (!within(path, from)) continue;
+      expanded.delete(path);
+      expanded.add(to + path.slice(from.length));
+    }
+    onrenamed(from, to);
+    onchanged();
+  }
+
+  function rename(path: string) {
+    nameError = "";
+    editing = { kind: "rename", path };
+  }
+
+  async function duplicate(path: string) {
+    try {
+      await duplicateFile(path);
+      onchanged();
+    } catch (e) {
+      onerror(`${baseName(path)}: ${e}`);
+    }
+  }
+
+  async function submit(name: string) {
+    const target = editing;
+    if (!target || busy) return;
+    if (target.kind === "rename" && name === baseName(target.path)) return void (editing = null);
+    busy = true;
+    try {
+      if (target.kind === "rename") {
+        moved(target.path, await renamePath(target.path, name));
+      } else if (target.folder) {
+        await createDir(target.dir, name);
+        onchanged();
+      } else {
+        const path = await createFile(target.dir, name);
+        onchanged();
+        onopen(path);
+      }
+      // The user may have started another name in the meantime.
+      if (editing === target) editing = null;
+    } catch (e) {
+      nameError = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /** The folder that holds a path. */
+  const parent = (path: string) => path.slice(0, path.length - baseName(path).length - 1);
+
+  function showMenu(event: MouseEvent, entry: Entry | null) {
+    // On a file, new items go next to it.
+    const dir = !entry ? root : entry.is_dir ? entry.path : parent(entry.path);
+    const items: Item[] = [
+      { label: "Nuovo file", run: () => newFile(dir) },
+      { label: "Nuova cartella", run: () => newFolder(dir) },
+    ];
+    if (entry) {
+      items.push({ label: "Rinomina", keys: "F2", run: () => rename(entry.path) });
+      if (!entry.is_dir) items.push({ label: "Duplica", run: () => void duplicate(entry.path) });
+      items.push({ label: "Elimina", keys: "Canc", run: () => ondelete(entry.path, entry.is_dir) });
+    }
+    void menu.show(event, items);
+  }
+
+  /** The folder a drop on `entry` would use, or null when the move makes no sense. */
+  function dropTarget(entry: { path: string; is_dir: boolean } | null) {
+    if (!dragged) return null;
+    const dir = !entry ? root : entry.is_dir ? entry.path : parent(entry.path);
+    if (parent(dragged.path).toLowerCase() === dir.toLowerCase()) return null;
+    return within(dir, dragged.path) ? null : dir;
+  }
+
+  // Where the press began; a drag starts only after a few pixels.
+  let press: { entry: Entry; x: number; y: number } | null = null;
+  let ghost = $state<{ name: string; x: number; y: number } | null>(null);
+  let host: HTMLDivElement;
+
+  function pointerMove(event: PointerEvent) {
+    if (!press) return;
+    const { clientX: x, clientY: y } = event;
+    if (!dragged) {
+      if (Math.hypot(x - press.x, y - press.y) < 5) return;
+      dragged = press.entry;
+      menu.close();
+    }
+    ghost = { name: dragged.name, x, y };
+    const under = document.elementFromPoint(x, y);
+    const row = under?.closest<HTMLElement>("[data-path]");
+    dropDir =
+      !under || !host.contains(under)
+        ? null
+        : dropTarget(row ? { path: row.dataset.path!, is_dir: row.dataset.dir === "true" } : null);
+  }
+
+  function endDrag() {
+    press = dragged = dropDir = ghost = null;
+  }
+
+  async function pointerUp() {
+    const item = dragged;
+    const dir = dropDir;
+    endDrag();
+    if (!item) return;
+    // The release must not also count as a click on the row.
+    const swallow = (event: Event) => event.stopPropagation();
+    window.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener("click", swallow, { capture: true }));
+    if (dir === null) return;
+    const question = `Spostare "${item.name}" nella cartella "${baseName(dir)}"?`;
+    if (!(await ask(question, { kind: "warning" }))) return;
+    try {
+      const to = await movePath(item.path, dir);
+      if (dir !== root) expanded.add(dir);
+      moved(item.path, to);
+    } catch (e) {
+      onerror(`${item.name}: ${e}`);
+    }
+  }
+
+  const tree: Tree = {
+    expanded,
+    get dropDir() {
+      return dropDir;
+    },
+    dragStart(event, entry) {
+      if (event.button === 0) press = { entry, x: event.clientX, y: event.clientY };
+    },
+    get editing() {
+      return editing;
+    },
+    get nameError() {
+      return nameError;
+    },
+    submit,
+    cancel: () => (editing = null),
+    menu: showMenu,
+    // Only the focused row reacts, so Delete in the editor never reaches a file.
+    key(event, entry) {
+      if (event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.key === "F2") rename(entry.path);
+      else if (event.key === "Delete") ondelete(entry.path, entry.is_dir);
+      else return;
+      event.preventDefault();
+    },
+  };
+</script>
+
+<svelte:window
+  onpointermove={pointerMove}
+  onpointerup={pointerUp}
+  onpointercancel={endDrag}
+  onblur={endDrag}
+  onkeydown={(event) => event.key === "Escape" && endDrag()}
+/>
+
+<div
+  bind:this={host}
+  class="files"
+  class:drop={dropDir === root}
+  role="group"
+  aria-label="File"
+  oncontextmenu={(event) => showMenu(event, null)}
+>
+  {#if error}<div class="error">{error}</div>{/if}
+  {#if editing?.kind === "create" && editing.dir === root}
+    <NameInput {tree} depth={0} folder={editing.folder} />
+  {/if}
+  {#each entries as entry (entry.path)}
+    <TreeNode {entry} depth={0} {active} {version} {tree} {onopen} />
+  {/each}
+</div>
+
+{#if ghost}
+  <div class="ghost" style:left="{ghost.x + 12}px" style:top="{ghost.y + 8}px">{ghost.name}</div>
+{/if}
+
+<ContextMenu bind:this={menu} />
+
+<style>
+  /* The free space below the tree takes drops into the open folder. */
+  .files {
+    padding-bottom: 48px;
+  }
+  .ghost {
+    position: fixed;
+    z-index: 30;
+    pointer-events: none;
+    padding: 3px 10px;
+    border: 1px solid var(--line-3);
+    border-radius: var(--radius);
+    background: var(--bg-3);
+    color: var(--text);
+    font-size: 12px;
+  }
+  .files.drop {
+    background: var(--accent-softer);
+  }
+</style>

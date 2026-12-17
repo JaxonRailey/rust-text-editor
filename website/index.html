@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="it">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Text Editor: editor di codice gratuito per Windows</title>
+    <meta name="description" content="Editor di codice gratuito e open source per Windows, con le scorciatoie di VS Code, Git, terminale e un assistente AI che usa la tua chiave.">
+    <meta name="theme-color" content="#121315">
+
+    <!-- Anteprime social e WhatsApp. Gli indirizzi devono essere assoluti: cambiali se cambia il dominio. -->
+    <link rel="canonical" href="https://text-editor.loris-af4.workers.dev/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Text Editor">
+    <meta property="og:locale" content="it_IT">
+    <meta property="og:url" content="https://text-editor.loris-af4.workers.dev/">
+    <meta property="og:title" content="Text Editor: le tue dita lo sanno già usare">
+    <meta property="og:description" content="Editor di codice gratuito per Windows, con scorciatoie di VS Code, Git e terminale.">
+    <meta property="og:image" content="https://text-editor.loris-af4.workers.dev/img/anteprima-social.jpg">
+    <meta property="og:image:type" content="image/jpeg">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Text Editor con un progetto aperto e l'assistente a destra.">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="icon" href="icona.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="stile.css">
+</head>
+<body>
+    <a class="salta" href="#contenuto">Vai al contenuto</a>
+
+    <header class="testata">
+        <div class="largo">
+            <a class="nome" href="#"><img src="icona.svg" alt="" width="24" height="24">Text Editor</a>
+            <nav aria-label="Sezioni">
+                <a href="#funzioni">Funzioni</a>
+                <a href="#scorciatoie">Scorciatoie</a>
+                <a href="#prima">Prima di installare</a>
+                <a href="https://github.com/JaxonRailey/text-editor">GitHub</a>
+            </nav>
+            <a class="bottone piccolo" href="#scarica">Scarica</a>
+        </div>
+    </header>
+
+    <main id="contenuto">
+        <section class="apertura largo">
+            <h1>Le tue dita lo sanno già usare.</h1>
+            <div class="apertura-riga">
+                <p>Text Editor è un editor di codice per Windows con le scorciatoie di VS&nbsp;Code, Git, il terminale e un assistente AI che lavora con la tua chiave. È gratuito e il codice è aperto.</p>
+                <div class="azioni">
+                    <a class="bottone" href="https://github.com/JaxonRailey/text-editor/releases/latest">Scarica per Windows</a>
+                    <a class="bottone secondario" href="https://github.com/JaxonRailey/text-editor">Leggi il codice</a>
+                    <p class="nota">Versione 0.1.0. Licenza MIT. Nessun account da creare per l'editor.</p>
+                </div>
+            </div>
+        </section>
+
+        <section class="giro largo" aria-label="Schermate dell'app">
+            <div class="schede" role="tablist" aria-label="Scegli una schermata" hidden>
+                <button role="tab" id="t-assistente" aria-controls="assistente">Assistente <kbd>Ctrl+Alt+B</kbd></button>
+                <button role="tab" id="t-diff" aria-controls="diff">Git <kbd>Ctrl+Shift+G</kbd></button>
+                <button role="tab" id="t-ricerca" aria-controls="ricerca">Cerca <kbd>Ctrl+Shift+F</kbd></button>
+                <button role="tab" id="t-anteprima" aria-controls="anteprima">Markdown <kbd>Ctrl+Shift+V</kbd></button>
+                <button role="tab" id="t-terminale" aria-controls="terminale">Terminale <kbd>Ctrl+`</kbd></button>
+            </div>
+
+            <figure id="assistente">
+                <a href="img/assistente.webp"><img src="img/assistente.webp" width="2560" height="1520" alt="Text Editor con l'explorer a sinistra, un file TypeScript al centro e a destra l'assistente, che ha aggiunto un controllo sugli orari sovrapposti."></a>
+                <figcaption><strong>Chiedi la modifica, poi leggila.</strong> L'assistente scrive nei tuoi file, ma non salva. Se un blocco non combacia, non cambia niente. Se non ti piace, <kbd>Ctrl+Z</kbd>.</figcaption>
+            </figure>
+            <figure id="diff">
+                <a href="img/diff.webp"><img src="img/diff.webp" width="2560" height="1520" loading="lazy" alt="Confronto affiancato di un file: a sinistra la versione in HEAD, a destra quella modificata, con le righe aggiunte in verde."></a>
+                <figcaption><strong>Prima e dopo, fianco a fianco.</strong> Controlli ogni riga, spunti i file e fai commit. <kbd>F7</kbd> salta alla modifica successiva.</figcaption>
+            </figure>
+            <figure id="ricerca">
+                <a href="img/ricerca.webp"><img src="img/ricerca.webp" width="2560" height="1520" loading="lazy" alt="Ricerca in tutto il progetto: 7 risultati in 3 file, raggruppati per file."></a>
+                <figcaption><strong>Cerca in tutto il progetto.</strong> Con maiuscole, parola intera o espressioni regolari. Sostituisci in un file o in tutti, dopo una conferma.</figcaption>
+            </figure>
+            <figure id="anteprima">
+                <a href="img/anteprima.webp"><img src="img/anteprima.webp" width="2560" height="1520" loading="lazy" alt="Un file README in anteprima, con titoli, caselle di spunta e una tabella."></a>
+                <figcaption><strong>L'anteprima si scrive.</strong> Il Markdown appare formattato e resta modificabile. Il file cambia solo dove lo cambi tu.</figcaption>
+            </figure>
+            <figure id="terminale">
+                <a href="img/terminale.webp"><img src="img/terminale.webp" width="2560" height="1520" loading="lazy" alt="Terminale PowerShell aperto come scheda dell'editor."></a>
+                <figcaption><strong>PowerShell, in una scheda.</strong> Parte nella cartella del progetto. Se passi a un file, la shell continua a lavorare.</figcaption>
+            </figure>
+        </section>
+
+        <section id="funzioni" class="blocco largo">
+            <div class="intro">
+                <h2>Tutto in una finestra. Quello che non usi, lo spegni.</h2>
+                <p>Git, terminale, assistente e Telegram si disattivano dalle impostazioni. Spenti, spariscono anche i loro pulsanti.</p>
+            </div>
+            <dl class="elenco">
+                <div><dt>File</dt><dd>Crei, rinomini, duplichi e trascini. Niente viene sovrascritto e ciò che elimini va nel Cestino.</dd></div>
+                <div><dt>Scrittura</dt><dd>Cursori multipli, blocchi richiudibili, suggerimenti. <kbd>Shift+Alt+F</kbd> formatta JavaScript, TypeScript, CSS, HTML, Svelte, Vue, Markdown, YAML, PHP, Rust e altri.</dd></div>
+                <div><dt>Git</dt><dd>Stato, confronto affiancato, commit, branch, grafo, clone, pull e push. Usa il <code>git</code> che hai già installato.</dd></div>
+                <div><dt>Anteprima web</dt><dd>Un server locale apre la pagina nel browser e la ricarica quando salvi. Risponde solo al tuo computer.</dd></div>
+                <div><dt>Assistente</dt><dd>Funziona con i provider compatibili con le API di OpenAI. Scegli tu indirizzo, chiave e modello.</dd></div>
+                <div><dt>Telegram</dt><dd>Dal telefono leggi e modifichi i file, fai commit ed esegui comandi. Con un bot tuo, abbinato a una sola chat.</dd></div>
+            </dl>
+        </section>
+
+        <section id="scorciatoie" class="blocco largo">
+            <div class="intro">
+                <h2>Meno da imparare.</h2>
+                <p>Se arrivi da VS&nbsp;Code, ritrovi le sue scorciatoie per scrivere, cercare e gestire le schede. La schermata iniziale elenca tutte quelle che ci sono.</p>
+            </div>
+            <div>
+                <ul class="tasti">
+                    <li><span>Apri cartella</span><kbd>Ctrl+K Ctrl+O</kbd></li>
+                    <li><span>Seleziona la prossima occorrenza</span><kbd>Ctrl+D</kbd></li>
+                    <li><span>Sposta la riga</span><kbd>Alt+↑↓</kbd></li>
+                    <li><span>Elimina la riga</span><kbd>Ctrl+Shift+K</kbd></li>
+                    <li><span>Vai alla riga</span><kbd>Ctrl+G</kbd></li>
+                    <li><span>Riapri la scheda chiusa</span><kbd>Ctrl+Shift+T</kbd></li>
+                </ul>
+                <h3>Con la tastiera italiana</h3>
+                <p>Alcuni simboli stanno su tasti diversi. Premi questi.</p>
+                <table>
+                    <thead><tr><th scope="col">Per</th><th scope="col">In VS Code è</th><th scope="col">Tu premi</th></tr></thead>
+                    <tbody>
+                        <tr><td>Commentare la riga</td><td><kbd>Ctrl+/</kbd></td><td><kbd>Ctrl+ù</kbd></td></tr>
+                        <tr><td>Ridurre il rientro</td><td><kbd>Ctrl+[</kbd></td><td><kbd>Ctrl+'</kbd></td></tr>
+                        <tr><td>Aumentare il rientro</td><td><kbd>Ctrl+]</kbd></td><td><kbd>Ctrl+ì</kbd></td></tr>
+                        <tr><td>Aprire il terminale</td><td><kbd>Ctrl+`</kbd></td><td><kbd>Ctrl+ò</kbd></td></tr>
+                        <tr><td>Ingrandire</td><td><kbd>Ctrl+=</kbd></td><td><kbd>Ctrl++</kbd></td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section id="prima" class="blocco largo">
+            <div class="intro">
+                <h2>Le cose che è giusto dirti prima.</h2>
+                <p>È un programma che legge i tuoi file e può eseguire comandi. Devi sapere come.</p>
+            </div>
+            <div class="avvisi">
+                <h3>Windows ti avviserà</h3>
+                <p>L'installer non ha una firma Authenticode, quindi SmartScreen mostra un avviso alla prima installazione. Gli aggiornamenti sono firmati e l'app rifiuta quelli con la firma sbagliata.</p>
+                <h3>Chiave e token sono in chiaro</h3>
+                <p>La chiave API e il token Telegram stanno nel file <code>%APPDATA%\dev.texteditor.app\config.json</code>, senza cifratura. Chi può leggere quel file può usarli.</p>
+                <h3>L'assistente riceve il progetto</h3>
+                <p>Ogni domanda invia i file della cartella al provider che hai scelto. Restano esclusi quelli in <code>.gitignore</code>, i file che iniziano con un punto e i nomi noti di chiavi e credenziali. Il file che hai davanti viene inviato anche se è in <code>.gitignore</code>.</p>
+                <h3>Telegram può fare tutto</h3>
+                <p>Con <code>/run</code> la chat abbinata esegue qualsiasi comando sul tuo PC. Proteggi il tuo account e il token del bot.</p>
+                <h3>È la prima versione</h3>
+                <p>Assistente, Telegram e Git con accesso remoto sono provati solo con servizi simulati. Non ci sono estensioni, né la palette dei comandi (<kbd>Ctrl+Shift+P</kbd>), l'apertura rapida (<kbd>Ctrl+P</kbd>) o il salto alla definizione (<kbd>F12</kbd>). Apre file di testo UTF-8 fino a 5&nbsp;MB.</p>
+            </div>
+        </section>
+
+        <section id="scarica" class="blocco largo">
+            <div class="intro">
+                <h2>Scaricalo, oppure compilalo.</h2>
+                <p>Serve Windows con WebView2. Per Git serve <code>git</code> nel PATH, per formattare Rust serve <code>rustfmt</code>. All'avvio l'app cerca aggiornamenti su GitHub: puoi spegnerlo.</p>
+                <a class="bottone" href="https://github.com/JaxonRailey/text-editor/releases/latest">Scarica per Windows</a>
+            </div>
+            <div>
+                <h3>Dal codice sorgente</h3>
+                <p>Ti servono Node.js 22.12 o successivo, pnpm, Rust 1.94 o successivo e gli strumenti C++ di Microsoft.</p>
+                <div class="comandi">
+                    <pre tabindex="0"><code>git clone https://github.com/JaxonRailey/text-editor
+cd text-editor
+pnpm install
+pnpm tauri build</code></pre>
+                    <button type="button" class="copia" hidden>Copia</button>
+                </div>
+                <p class="nota">L'installer si trova in <code>src-tauri/target/release/bundle/nsis/</code>.</p>
+            </div>
+        </section>
+    </main>
+
+    <footer class="largo">
+        <p>Text Editor. Codice con <a href="https://github.com/JaxonRailey/text-editor/blob/main/LICENSE">licenza MIT</a>.</p>
+        <p>Le schermate mostrano l'interfaccia dell'app con un progetto e risposte di esempio.</p>
+    </footer>
+
+    <script src="sito.js"></script>
+</body>
+</html>

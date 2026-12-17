@@ -1,0 +1,75 @@
+# Builds the signed installer and the files to upload to a GitHub release.
+# The private key stays in the user folder, outside the repository.
+param(
+    [string]$Repo = "JaxonRailey/rust-text-editor",
+    [string]$Key = "$env:USERPROFILE\.tauri\text-editor.key"
+)
+$ErrorActionPreference = "Stop"
+$root = Split-Path $PSScriptRoot -Parent
+Set-Location $root
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$confPath = Join-Path $root "src-tauri\tauri.conf.json"
+
+if (-not (Test-Path $Key)) {
+    Write-Host "Creo la chiave di firma. Scegli una password e conservala: senza chiave e password non puoi pubblicare aggiornamenti."
+    New-Item -ItemType Directory -Force (Split-Path $Key) | Out-Null
+    pnpm tauri signer generate -w $Key
+    if ($LASTEXITCODE -ne 0) { throw "Generazione della chiave non riuscita." }
+}
+
+# The public key goes into the app: it is safe to commit.
+$pub = (Get-Content "$Key.pub" -Raw).Trim()
+$text = [IO.File]::ReadAllText($confPath)
+if ($text.Contains('"pubkey": ""')) {
+    [IO.File]::WriteAllText($confPath, $text.Replace('"pubkey": ""', "`"pubkey`": `"$pub`""), $utf8)
+} elseif (-not $text.Contains($pub)) {
+    throw "La chiave pubblica in tauri.conf.json non corrisponde a $Key.pub."
+}
+
+$conf = [IO.File]::ReadAllText($confPath) | ConvertFrom-Json
+$version = $conf.version
+# Installed apps only look here: a different repository would never reach them.
+if (-not $conf.plugins.updater.endpoints[0].Contains("/$Repo/")) {
+    throw "L'endpoint in tauri.conf.json non punta a $Repo."
+}
+$secure = Read-Host "Password della chiave di firma" -AsSecureString
+try {
+    $env:TAURI_SIGNING_PRIVATE_KEY = $Key
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
+        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+    pnpm tauri build
+    if ($LASTEXITCODE -ne 0) { throw "Build non riuscita." }
+} finally {
+    Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY, Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+}
+
+$built = Join-Path $root "src-tauri\target\release\bundle\nsis\$($conf.productName)_${version}_x64-setup.exe"
+if (-not (Test-Path "$built.sig")) { throw "Firma non trovata: $built.sig" }
+
+# GitHub renames assets that contain spaces, so the copy has none.
+$name = "$($conf.productName)_${version}_x64-setup.exe".Replace(" ", "-")
+$out = Join-Path $root "release\v$version"
+New-Item -ItemType Directory -Force $out | Out-Null
+Copy-Item $built (Join-Path $out $name) -Force
+Copy-Item "$built.sig" (Join-Path $out "$name.sig") -Force
+
+node scripts\verify-release.mjs (Join-Path $out $name)
+if ($LASTEXITCODE -ne 0) { throw "La firma non corrisponde alla chiave pubblica." }
+
+$latest = [ordered]@{
+    version   = $version
+    pub_date  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    platforms = @{
+        "windows-x86_64" = @{
+            signature = (Get-Content (Join-Path $out "$name.sig") -Raw).Trim()
+            url       = "https://github.com/$Repo/releases/download/v$version/$name"
+        }
+    }
+}
+[IO.File]::WriteAllText((Join-Path $out "latest.json"), ($latest | ConvertTo-Json -Depth 4), $utf8)
+$hash = (Get-FileHash (Join-Path $out $name) -Algorithm SHA256).Hash.ToLower()
+[IO.File]::WriteAllText((Join-Path $out "SHA256SUMS"), "$hash  $name`n", $utf8)
+
+Write-Host ""
+Write-Host "Release pronta in $out"
+Write-Host "Carica tutti i file di quella cartella nella release v$version di $Repo."

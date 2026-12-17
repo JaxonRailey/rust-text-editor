@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Finestra di editor piatta: barra del titolo, tag e righe di codice. -->
+  <defs>
+    <linearGradient id="testata" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#9aa1ad"/>
+    </linearGradient>
+  </defs>
+  <path d="M32 280 H992 V848 A112 112 0 0 1 880 960 H144 A112 112 0 0 1 32 848 Z" fill="#14213d"/>
+  <path d="M32 280 V176 A112 112 0 0 1 144 64 H880 A112 112 0 0 1 992 176 V280 Z" fill="url(#testata)"/>
+  <circle cx="160" cy="172" r="44" fill="#14213d"/>
+  <circle cx="292" cy="172" r="44" fill="#14213d"/>
+  <circle cx="424" cy="172" r="44" fill="#14213d"/>
+  <g transform="translate(512 528) scale(0.8) translate(-512 -528)" fill="none" stroke="#e3e4e6" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M320 400 L176 528 L320 656"/>
+    <path d="M580 368 L444 688"/>
+    <path d="M704 400 L848 528 L704 656"/>
+  </g>
+  <rect x="160" y="780" width="208" height="88" rx="44" fill="#4d8ef7"/>
+  <rect x="408" y="780" width="208" height="88" rx="44" fill="#4fd1c5"/>
+  <rect x="656" y="780" width="208" height="88" rx="44" fill="#ffc857"/>
+</svg>

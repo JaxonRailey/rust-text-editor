@@ -1,0 +1,35 @@
+.DS_Store
+node_modules
+/build
+/.svelte-kit
+/.vscode
+/package
+.env
+.env.*
+!.env.example
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+
+# Configurazione con chiave API
+config.json
+
+# Copie di backup
+*.bak
+*.bak-*
+.backup/
+
+# Chiavi e certificati
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Release generate
+/release
+
+# File locali
+.claude/
+*.log
+Thumbs.db
+desktop.ini
+PROJECT.md
