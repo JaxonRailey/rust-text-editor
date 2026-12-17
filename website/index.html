@@ -3,8 +3,8 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Text Editor: editor di codice gratuito per Windows</title>
-    <meta name="description" content="Editor di codice gratuito e open source per Windows, con le scorciatoie di VS Code, Git, terminale e un assistente AI che usa la tua chiave.">
+    <title>Text Editor: l'editor di codice che parla italiano</title>
+    <meta name="description" content="Gratis per Windows. Git, terminale e assistente AI con la tua chiave: propone le modifiche, salvi tu.">
     <meta name="theme-color" content="#121315">
 
     <!-- Anteprime social e WhatsApp. Gli indirizzi devono essere assoluti: cambiali se cambia il dominio. -->
@@ -13,9 +13,9 @@
     <meta property="og:site_name" content="Text Editor">
     <meta property="og:locale" content="it_IT">
     <meta property="og:url" content="https://text-editor.loris-af4.workers.dev/">
-    <meta property="og:title" content="Text Editor: le tue dita lo sanno già usare">
-    <meta property="og:description" content="Editor di codice gratuito per Windows, con scorciatoie di VS Code, Git e terminale.">
-    <meta property="og:image" content="https://text-editor.loris-af4.workers.dev/img/anteprima-social.jpg">
+    <meta property="og:title" content="L'editor di codice che parla italiano">
+    <meta property="og:description" content="Gratis per Windows. Git, terminale e assistente AI con la tua chiave: propone le modifiche, salvi tu.">
+    <meta property="og:image" content="https://text-editor.loris-af4.workers.dev/img/anteprima-social.jpg?v=2">
     <meta property="og:image:type" content="image/jpeg">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
@@ -31,10 +31,10 @@
         <div class="largo">
             <a class="nome" href="#"><img src="icona.svg" alt="" width="24" height="24">Text Editor</a>
             <nav aria-label="Sezioni">
-                <a href="#funzioni">Funzioni</a>
-                <a href="#scorciatoie">Scorciatoie</a>
+                <a href="#assistente">Assistente</a>
+                <a href="#git">Git</a>
+                <a href="#telegram">Telegram</a>
                 <a href="#prima">Prima di installare</a>
-                <a href="https://github.com/JaxonRailey/text-editor">GitHub</a>
             </nav>
             <a class="bottone piccolo" href="#scarica">Scarica</a>
         </div>
@@ -42,67 +42,92 @@
 
     <main id="contenuto">
         <section class="apertura largo">
-            <h1>Le tue dita lo sanno già usare.</h1>
-            <div class="apertura-riga">
-                <p>Text Editor è un editor di codice per Windows con le scorciatoie di VS&nbsp;Code, Git, il terminale e un assistente AI che lavora con la tua chiave. È gratuito e il codice è aperto.</p>
-                <div class="azioni">
-                    <a class="bottone" href="https://github.com/JaxonRailey/text-editor/releases/latest">Scarica per Windows</a>
-                    <a class="bottone secondario" href="https://github.com/JaxonRailey/text-editor">Leggi il codice</a>
-                    <p class="nota">Versione 0.1.0. Licenza MIT. Nessun account da creare per l'editor.</p>
-                </div>
+            <h1>L'editor di codice che parla italiano.</h1>
+            <p class="sommario">Menu e messaggi in italiano. Dentro trovi Git, il terminale e un assistente AI che usa la tua chiave.</p>
+            <div class="azioni">
+                <a class="bottone" href="https://github.com/JaxonRailey/rust-text-editor/releases/latest">Scarica per Windows</a>
+                <a class="bottone secondario" href="https://github.com/JaxonRailey/rust-text-editor">Leggi il codice</a>
             </div>
+            <p class="nota">Gratuito, licenza MIT. Versione 0.1.0.</p>
+            <img class="finestra" src="img/assistente.webp" width="2560" height="1520" alt="La finestra di Text Editor: file del progetto a sinistra, codice al centro, assistente a destra.">
         </section>
 
-        <section class="giro largo" aria-label="Schermate dell'app">
-            <div class="schede" role="tablist" aria-label="Scegli una schermata" hidden>
-                <button role="tab" id="t-assistente" aria-controls="assistente">Assistente <kbd>Ctrl+Alt+B</kbd></button>
-                <button role="tab" id="t-diff" aria-controls="diff">Git <kbd>Ctrl+Shift+G</kbd></button>
-                <button role="tab" id="t-ricerca" aria-controls="ricerca">Cerca <kbd>Ctrl+Shift+F</kbd></button>
-                <button role="tab" id="t-anteprima" aria-controls="anteprima">Markdown <kbd>Ctrl+Shift+V</kbd></button>
-                <button role="tab" id="t-terminale" aria-controls="terminale">Terminale <kbd>Ctrl+`</kbd></button>
+        <section id="assistente" class="capitolo largo">
+            <div>
+                <h2>Lui propone.<br>Salvi tu.</h2>
+                <p class="guida">L'assistente legge il progetto, scrive le modifiche nei file e lì si ferma. Le rileggi, poi decidi.</p>
+                <ul class="punti">
+                    <li><strong>Non ti piace?</strong> <kbd>Ctrl+Z</kbd> annulla, in ogni file.</li>
+                    <li><strong>Un blocco non combacia?</strong> Non viene modificato nessun file.</li>
+                    <li><strong>Cosa ha letto?</strong> Sotto ogni domanda ci sono numero di file e dimensione.</li>
+                    <li><strong>Quale modello?</strong> Il tuo, da un provider compatibile con le API di OpenAI.</li>
+                </ul>
             </div>
-
-            <figure id="assistente">
-                <a href="img/assistente.webp"><img src="img/assistente.webp" width="2560" height="1520" alt="Text Editor con l'explorer a sinistra, un file TypeScript al centro e a destra l'assistente, che ha aggiunto un controllo sugli orari sovrapposti."></a>
-                <figcaption><strong>Chiedi la modifica, poi leggila.</strong> L'assistente scrive nei tuoi file, ma non salva. Se un blocco non combacia, non cambia niente. Se non ti piace, <kbd>Ctrl+Z</kbd>.</figcaption>
-            </figure>
-            <figure id="diff">
-                <a href="img/diff.webp"><img src="img/diff.webp" width="2560" height="1520" loading="lazy" alt="Confronto affiancato di un file: a sinistra la versione in HEAD, a destra quella modificata, con le righe aggiunte in verde."></a>
-                <figcaption><strong>Prima e dopo, fianco a fianco.</strong> Controlli ogni riga, spunti i file e fai commit. <kbd>F7</kbd> salta alla modifica successiva.</figcaption>
-            </figure>
-            <figure id="ricerca">
-                <a href="img/ricerca.webp"><img src="img/ricerca.webp" width="2560" height="1520" loading="lazy" alt="Ricerca in tutto il progetto: 7 risultati in 3 file, raggruppati per file."></a>
-                <figcaption><strong>Cerca in tutto il progetto.</strong> Con maiuscole, parola intera o espressioni regolari. Sostituisci in un file o in tutti, dopo una conferma.</figcaption>
-            </figure>
-            <figure id="anteprima">
-                <a href="img/anteprima.webp"><img src="img/anteprima.webp" width="2560" height="1520" loading="lazy" alt="Un file README in anteprima, con titoli, caselle di spunta e una tabella."></a>
-                <figcaption><strong>L'anteprima si scrive.</strong> Il Markdown appare formattato e resta modificabile. Il file cambia solo dove lo cambi tu.</figcaption>
-            </figure>
-            <figure id="terminale">
-                <a href="img/terminale.webp"><img src="img/terminale.webp" width="2560" height="1520" loading="lazy" alt="Terminale PowerShell aperto come scheda dell'editor."></a>
-                <figcaption><strong>PowerShell, in una scheda.</strong> Parte nella cartella del progetto. Se passi a un file, la shell continua a lavorare.</figcaption>
-            </figure>
+            <picture>
+                <source media="(max-width: 520px)" srcset="img/chat-stretto.webp" width="780" height="900">
+                <img class="scatto" src="img/chat.webp" width="1000" height="900" loading="lazy" alt="L'assistente mostra le righe tolte e aggiunte, poi scrive: Modificato src/appuntamenti.ts. Ctrl+Z annulla. Da salvare.">
+            </picture>
         </section>
 
-        <section id="funzioni" class="blocco largo">
-            <div class="intro">
-                <h2>Tutto in una finestra. Quello che non usi, lo spegni.</h2>
-                <p>Git, terminale, assistente e Telegram si disattivano dalle impostazioni. Spenti, spariscono anche i loro pulsanti.</p>
+        <section id="git" class="capitolo largo intero">
+            <div class="testa">
+                <h2>Prima del commit, guarda.</h2>
+                <p class="guida">Com'era a sinistra, com'è a destra. Scorri con <kbd>F7</kbd> da una modifica all'altra, spunta i file e conferma. Branch, grafo, pull e push sono lì accanto.</p>
             </div>
-            <dl class="elenco">
-                <div><dt>File</dt><dd>Crei, rinomini, duplichi e trascini. Niente viene sovrascritto e ciò che elimini va nel Cestino.</dd></div>
-                <div><dt>Scrittura</dt><dd>Cursori multipli, blocchi richiudibili, suggerimenti. <kbd>Shift+Alt+F</kbd> formatta JavaScript, TypeScript, CSS, HTML, Svelte, Vue, Markdown, YAML, PHP, Rust e altri.</dd></div>
-                <div><dt>Git</dt><dd>Stato, confronto affiancato, commit, branch, grafo, clone, pull e push. Usa il <code>git</code> che hai già installato.</dd></div>
-                <div><dt>Anteprima web</dt><dd>Un server locale apre la pagina nel browser e la ricarica quando salvi. Risponde solo al tuo computer.</dd></div>
-                <div><dt>Assistente</dt><dd>Funziona con i provider compatibili con le API di OpenAI. Scegli tu indirizzo, chiave e modello.</dd></div>
-                <div><dt>Telegram</dt><dd>Dal telefono leggi e modifichi i file, fai commit ed esegui comandi. Con un bot tuo, abbinato a una sola chat.</dd></div>
+            <picture>
+                <source media="(max-width: 700px)" srcset="img/diff-stretto.webp" width="800" height="900">
+                <img class="scatto" src="img/diff.webp" width="2072" height="1000" loading="lazy" alt="Confronto di un file prima e dopo, con le righe aggiunte in verde e quelle tolte in rosso.">
+            </picture>
+        </section>
+
+        <section id="telegram" class="capitolo largo">
+            <div>
+                <h2>Sei fuori.<br>Il progetto no.</h2>
+                <p class="guida">Lascia il PC acceso con Text Editor aperto. Dal telefono scrivi al tuo bot Telegram: leggi e correggi i file, fai commit, chiedi all'assistente.</p>
+                <p class="avviso">Con <code>/run</code> la chat abbinata esegue qualsiasi comando sul PC. Proteggi l'account Telegram e il token del bot.</p>
+            </div>
+            <ol class="chat" aria-label="Esempio di conversazione con il bot">
+                <li class="tu"><span class="chi">Tu</span>/git</li>
+                <li><span class="chi">Bot</span>Ramo main · avanti 2 · indietro 0
+ M src/appuntamenti.ts
+ M README.md
+?? src/stile.css</li>
+                <li class="tu"><span class="chi">Tu</span>/commit Blocca gli orari doppi</li>
+                <li><span class="chi">Bot</span>Commit creato con 3 file.</li>
+                <li class="tu"><span class="chi">Tu</span>/push</li>
+                <li><span class="chi">Bot</span>Push completato.</li>
+            </ol>
+        </section>
+
+        <section class="coppia largo">
+            <article>
+                <h2>Trovi. Poi sostituisci.</h2>
+                <p>In tutto il progetto, anche con espressioni regolari. Prima di sostituire ti chiede conferma.</p>
+                <img class="scatto" src="img/ricerca.webp" width="680" height="780" loading="lazy" alt="Ricerca nel progetto con 7 risultati in 3 file.">
+            </article>
+            <article>
+                <h2>Scrivi nell'anteprima.</h2>
+                <p>Il Markdown appare impaginato e resta modificabile. Cambia solo il testo che tocchi.</p>
+                <img class="scatto" src="img/markdown.webp" width="720" height="780" loading="lazy" alt="Un file README impaginato, con titoli, caselle di spunta e una tabella.">
+            </article>
+        </section>
+
+        <section class="resto largo">
+            <h2>E le cose di tutti i giorni.</h2>
+            <dl>
+                <div><dt>Terminale</dt><dd>PowerShell in una scheda, già nella cartella del progetto.</dd></div>
+                <div><dt>File</dt><dd>Crei, rinomini, duplichi, trascini. Ciò che elimini va nel Cestino.</dd></div>
+                <div><dt>Formattazione</dt><dd><kbd>Shift+Alt+F</kbd> per JavaScript, TypeScript, CSS, HTML, PHP, Rust e altri.</dd></div>
+                <div><dt>Anteprima web</dt><dd>Un server locale ricarica la pagina quando qualcosa cambia.</dd></div>
+                <div><dt>Scrittura</dt><dd>Cursori multipli, blocchi richiudibili, suggerimenti.</dd></div>
+                <div><dt>Interruttori</dt><dd>Git, terminale, AI e Telegram si spengono dalle impostazioni.</dd></div>
             </dl>
         </section>
 
         <section id="scorciatoie" class="blocco largo">
             <div class="intro">
-                <h2>Meno da imparare.</h2>
-                <p>Se arrivi da VS&nbsp;Code, ritrovi le sue scorciatoie per scrivere, cercare e gestire le schede. La schermata iniziale elenca tutte quelle che ci sono.</p>
+                <h2>Vieni da VS&nbsp;Code?<br>Porta le dita.</h2>
+                <p>Se arrivi da VS&nbsp;Code, ritrovi molte scorciatoie per scrivere, cercare e gestire le schede. La schermata iniziale elenca tutte quelle che ci sono.</p>
             </div>
             <div>
                 <ul class="tasti">
@@ -128,37 +153,31 @@
             </div>
         </section>
 
-        <section id="prima" class="blocco largo">
-            <div class="intro">
-                <h2>Le cose che è giusto dirti prima.</h2>
-                <p>È un programma che legge i tuoi file e può eseguire comandi. Devi sapere come.</p>
-            </div>
-            <div class="avvisi">
-                <h3>Windows ti avviserà</h3>
-                <p>L'installer non ha una firma Authenticode, quindi SmartScreen mostra un avviso alla prima installazione. Gli aggiornamenti sono firmati e l'app rifiuta quelli con la firma sbagliata.</p>
-                <h3>Chiave e token sono in chiaro</h3>
-                <p>La chiave API e il token Telegram stanno nel file <code>%APPDATA%\dev.texteditor.app\config.json</code>, senza cifratura. Chi può leggere quel file può usarli.</p>
-                <h3>L'assistente riceve il progetto</h3>
-                <p>Ogni domanda invia i file della cartella al provider che hai scelto. Restano esclusi quelli in <code>.gitignore</code>, i file che iniziano con un punto e i nomi noti di chiavi e credenziali. Il file che hai davanti viene inviato anche se è in <code>.gitignore</code>.</p>
-                <h3>Telegram può fare tutto</h3>
-                <p>Con <code>/run</code> la chat abbinata esegue qualsiasi comando sul tuo PC. Proteggi il tuo account e il token del bot.</p>
-                <h3>È la prima versione</h3>
-                <p>Assistente, Telegram e Git con accesso remoto sono provati solo con servizi simulati. Non ci sono estensioni, né la palette dei comandi (<kbd>Ctrl+Shift+P</kbd>), l'apertura rapida (<kbd>Ctrl+P</kbd>) o il salto alla definizione (<kbd>F12</kbd>). Apre file di testo UTF-8 fino a 5&nbsp;MB.</p>
+        <section id="prima" class="prima largo">
+            <h2>Le cose che è giusto dirti prima.</h2>
+            <div>
+                <article><h3>Windows ti avviserà</h3><p>L'installer non ha una firma Authenticode, quindi SmartScreen mostra un avviso alla prima installazione. Gli aggiornamenti invece sono firmati e verificati.</p></article>
+                <article><h3>Chiave e token sono in chiaro</h3><p>Stanno in <code>%APPDATA%\dev.texteditor.app\config.json</code>, senza cifratura. Chi legge quel file può usarli.</p></article>
+                <article><h3>L'assistente riceve il progetto</h3><p>Ogni domanda invia i file al provider. Sono esclusi quelli in <code>.gitignore</code>, quelli che iniziano con un punto e i nomi noti di chiavi e credenziali. Il file che hai davanti parte anche se è in <code>.gitignore</code>.</p></article>
+                <article><h3>Telegram può fare tutto</h3><p>Con <code>/run</code> la chat abbinata esegue qualsiasi comando sul tuo PC. Proteggi l'account e il token del bot.</p></article>
+                <article><h3>È la prima versione</h3><p>Assistente, Telegram e Git remoto sono provati solo con servizi simulati. Apre file UTF-8 fino a 5&nbsp;MB.</p></article>
+                <article><h3>Cosa non c'è</h3><p>Estensioni, palette dei comandi (<kbd>Ctrl+Shift+P</kbd>), apertura rapida (<kbd>Ctrl+P</kbd>), salto alla definizione (<kbd>F12</kbd>).</p></article>
+                <article><h3>Cosa serve</h3><p>Windows con WebView2. <code>git</code> nel PATH per Git, <code>rustfmt</code> per formattare Rust. All'avvio cerca aggiornamenti su GitHub: puoi spegnerlo.</p></article>
             </div>
         </section>
 
         <section id="scarica" class="blocco largo">
             <div class="intro">
-                <h2>Scaricalo, oppure compilalo.</h2>
-                <p>Serve Windows con WebView2. Per Git serve <code>git</code> nel PATH, per formattare Rust serve <code>rustfmt</code>. All'avvio l'app cerca aggiornamenti su GitHub: puoi spegnerlo.</p>
-                <a class="bottone" href="https://github.com/JaxonRailey/text-editor/releases/latest">Scarica per Windows</a>
+                <h2>Apri una cartella.<br>Prova.</h2>
+                <p>Gratis, senza account per l'editor. Se preferisci, lo compili tu.</p>
+                <a class="bottone" href="https://github.com/JaxonRailey/rust-text-editor/releases/latest">Scarica per Windows</a>
             </div>
             <div>
                 <h3>Dal codice sorgente</h3>
                 <p>Ti servono Node.js 22.12 o successivo, pnpm, Rust 1.94 o successivo e gli strumenti C++ di Microsoft.</p>
                 <div class="comandi">
-                    <pre tabindex="0"><code>git clone https://github.com/JaxonRailey/text-editor
-cd text-editor
+                    <pre tabindex="0"><code>git clone https://github.com/JaxonRailey/rust-text-editor
+cd rust-text-editor
 pnpm install
 pnpm tauri build</code></pre>
                     <button type="button" class="copia" hidden>Copia</button>
@@ -169,7 +188,7 @@ pnpm tauri build</code></pre>
     </main>
 
     <footer class="largo">
-        <p>Text Editor. Codice con <a href="https://github.com/JaxonRailey/text-editor/blob/main/LICENSE">licenza MIT</a>.</p>
+        <p>Text Editor. Codice con <a href="https://github.com/JaxonRailey/rust-text-editor/blob/main/LICENSE">licenza MIT</a>.</p>
         <p>Le schermate mostrano l'interfaccia dell'app con un progetto e risposte di esempio.</p>
     </footer>
 

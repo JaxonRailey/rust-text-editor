@@ -10,11 +10,38 @@ Set-Location $root
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $confPath = Join-Path $root "src-tauri\tauri.conf.json"
 
+# The password is stored next to the key, encrypted for this Windows user (DPAPI).
+$passFile = "$Key.pass"
+function Get-Plain([Security.SecureString]$Value) {
+    return (New-Object Net.NetworkCredential("", $Value)).Password
+}
+
 if (-not (Test-Path $Key)) {
-    Write-Host "Creo la chiave di firma. Scegli una password e conservala: senza chiave e password non puoi pubblicare aggiornamenti."
     New-Item -ItemType Directory -Force (Split-Path $Key) | Out-Null
-    pnpm tauri signer generate -w $Key
+    $chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+    $bytes = New-Object byte[] 40
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    $new = -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+    ConvertTo-SecureString $new -AsPlainText -Force | ConvertFrom-SecureString | Set-Content $passFile -Encoding ascii
+    Write-Host "Creo la chiave di firma. Password salvata (cifrata) in $passFile"
+    # Not through pnpm: it prints the arguments, password included.
+    & "$root\node_modules\.bin\tauri.cmd" signer generate --ci -w $Key -p $new
+    $new = $null
     if ($LASTEXITCODE -ne 0) { throw "Generazione della chiave non riuscita." }
+}
+
+# A copy in clear text in PROJECT.md, only while Git ignores that file.
+$notes = Join-Path $root "PROJECT.md"
+if ((Test-Path $passFile) -and (Test-Path $notes)) {
+    $label = "- Password della chiave di firma:"
+    if (-not [IO.File]::ReadAllText($notes).Contains($label)) {
+        git check-ignore -q PROJECT.md
+        if ($LASTEXITCODE -ne 0) { throw "PROJECT.md non e' escluso da Git: password non scritta." }
+        $plain = Get-Plain (Get-Content $passFile | ConvertTo-SecureString)
+        [IO.File]::AppendAllText($notes, "`n## Segreti`n$label ``$plain```n", $utf8)
+        $plain = $null
+        Write-Host "Password scritta in PROJECT.md."
+    }
 }
 
 # The public key goes into the app: it is safe to commit.
@@ -32,11 +59,14 @@ $version = $conf.version
 if (-not $conf.plugins.updater.endpoints[0].Contains("/$Repo/")) {
     throw "L'endpoint in tauri.conf.json non punta a $Repo."
 }
-$secure = Read-Host "Password della chiave di firma" -AsSecureString
+if (Test-Path $passFile) {
+    $secure = Get-Content $passFile | ConvertTo-SecureString
+} else {
+    $secure = Read-Host "Password della chiave di firma" -AsSecureString
+}
 try {
     $env:TAURI_SIGNING_PRIVATE_KEY = $Key
-    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
-        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Get-Plain $secure
     pnpm tauri build
     if ($LASTEXITCODE -ne 0) { throw "Build non riuscita." }
 } finally {
