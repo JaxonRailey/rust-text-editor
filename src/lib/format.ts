@@ -2,6 +2,7 @@
 // Prettier and each language are loaded the first time they are needed.
 import type { Options, Plugin } from "prettier";
 import { formatRust } from "./api";
+import { keepTagsOnOneLine } from "./htmlTags";
 
 interface Language {
   parser: string;
@@ -87,5 +88,8 @@ export async function formatText(
   };
   const result = await prettier.formatWithCursor(text, { ...options, cursorOffset: cursor });
   const end = result.formatted.length;
-  return { text: result.formatted, cursor: Math.max(0, Math.min(result.cursorOffset, end)) };
+  const cursorAt = Math.max(0, Math.min(result.cursorOffset, end));
+  // Prettier breaks long tags: those that were on one line stay on one line.
+  if (language.parser === "html") return keepTagsOnOneLine(text, result.formatted, cursorAt);
+  return { text: result.formatted, cursor: cursorAt };
 }

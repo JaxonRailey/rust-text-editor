@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { telegramConnect, telegramDisconnect, telegramUnpair, type TelegramStatus } from "./api";
+  import { telegramConnect, telegramDisconnect, type TelegramStatus } from "./api";
 
   let { status }: { status: TelegramStatus } = $props();
 
@@ -51,7 +51,6 @@
     <p class="muted">Il codice vale 10 minuti e si usa una volta sola.</p>
   {:else if status.state === "connected"}
     <p>La chat abbinata può comandare il progetto aperto. Scrivi <code>/aiuto</code> al bot.</p>
-    <button class="btn" disabled={busy} onclick={() => run(telegramUnpair)}>Abbina un'altra chat</button>
   {/if}
 
   {#if status.state === "off" || status.state === "error"}

@@ -15,6 +15,8 @@
     settings,
     onsettings,
     available,
+    terminals,
+    onterminal,
   }: {
     view: View;
     /** True when the side bar is closed. */
@@ -29,6 +31,10 @@
     onsettings: () => void;
     /** False for the views of a feature that is turned off. */
     available: Partial<Record<View, boolean>>;
+    /** Number of open terminals, shown as a badge. */
+    terminals: number;
+    /** Opens a new terminal tab; absent when terminals are turned off. */
+    onterminal?: () => void;
   } = $props();
 
   const items: { id: View; title: string }[] = [
@@ -67,6 +73,19 @@
       {/if}
     </button>
   {/each}
+  {#if onterminal}
+    <button
+      title="Nuovo terminale (Ctrl+Maiusc+`)"
+      aria-label={terminals ? `Nuovo terminale, ${terminals} aperti` : "Nuovo terminale"}
+      data-view="terminal"
+      onclick={onterminal}
+    >
+      <Icon name="terminal" size={22} stroke={1.5} />
+      {#if terminals}
+        <span class="badge">{terminals > 99 ? "99+" : terminals}</span>
+      {/if}
+    </button>
+  {/if}
   <button
     class="gear"
     class:on={settings}

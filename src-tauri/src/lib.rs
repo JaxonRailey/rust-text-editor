@@ -7,6 +7,7 @@ mod git;
 mod live;
 mod remote;
 mod search;
+mod share;
 mod telegram;
 mod terminal;
 
@@ -46,7 +47,7 @@ pub fn run() {
             git::git_branches,
             git::git_switch,
             git::git_create_branch,
-            git::git_diff,
+            git::git_head_file,
             git::git_commit,
             git::git_init,
             git::git_clone,
@@ -65,8 +66,10 @@ pub fn run() {
             telegram::telegram_sync,
             telegram::telegram_connect,
             telegram::telegram_disconnect,
-            telegram::telegram_unpair,
             telegram::telegram_set_root,
+            telegram::telegram_send_text,
+            telegram::telegram_send_file,
+            telegram::telegram_items,
             terminal::term_spawn,
             terminal::term_write,
             terminal::term_resize,

@@ -32,8 +32,12 @@ Git
 Terminale
 /run comando (PowerShell nella cartella del progetto, massimo 60 secondi)
 
-Chat
-Scrivi un messaggio senza \"/\" per parlare con l'assistente.
+Condivisione
+Un messaggio senza \"/\" compare nel pannello Telegram dell'IDE.
+Foto e file vengono salvati nella cartella \"telegram\" del progetto (massimo 20 MB).
+
+Assistente
+/ai domanda
 /nuova azzera la conversazione.
 /stato mostra il progetto aperto.
 

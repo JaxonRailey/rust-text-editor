@@ -1,11 +1,9 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import {
     gitBranches,
     gitCommit,
     gitCreateBranch,
     gitSwitch,
-    gitDiff,
     gitInit,
     gitPull,
     gitPush,
@@ -16,7 +14,7 @@
   import BranchName from "./BranchName.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import FileIcon from "./FileIcon.svelte";
-  import { changeTree, sideBySide, type ChangeNode, type DiffRow } from "./gitView";
+  import { changeTree, type ChangeNode } from "./gitView";
   import Icon from "./Icon.svelte";
 
   let {
@@ -27,6 +25,8 @@
     onchanged,
     onbeforeswitch,
     ongraph,
+    ondiff,
+    diffPath = null,
   }: {
     root: string;
     version: number;
@@ -38,6 +38,10 @@
     /** Asked before changing branch; false cancels. */
     onbeforeswitch?: () => Promise<boolean>;
     ongraph?: () => void;
+    /** Opens the changes of a file in the editor, side by side. */
+    ondiff?: (repo: string, change: Change) => void;
+    /** Path of the change whose diff is in front. */
+    diffPath?: string | null;
   } = $props();
 
   let status = $state<GitStatus | null>(null);
@@ -49,12 +53,6 @@
   let busy = $state(false);
   /** Operation in progress, shown while busy. */
   let running = $state("");
-  let diff = $state<{ path: string; text: string } | null>(null);
-  /** Row under the diff cursor: it is marked in both columns. */
-  let cursor = $state<number | null>(null);
-  let leftPane = $state<HTMLDivElement>();
-  let rightPane = $state<HTMLDivElement>();
-
   async function refresh() {
     try {
       status = await gitStatus(root);
@@ -89,35 +87,7 @@
     return labels[key] ?? [code.trim(), "modified", code];
   }
 
-  function split(path: string) {
-    const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-    return { name: path.slice(cut + 1), dir: path.slice(0, Math.max(cut, 0)) };
-  }
-
   const tree = $derived(changeTree(status?.changes ?? []));
-  const rows = $derived<DiffRow[] | null>(diff ? sideBySide(diff.text) : null);
-  /** Indexes of the rows that start a block of changes. */
-  const blocks = $derived.by(() => {
-    const out: number[] = [];
-    rows?.forEach((row, i) => {
-      const changed = (r: DiffRow | undefined) =>
-        r?.type === "line" && (r.left?.kind !== "same" || r.right?.kind !== "same");
-      if (changed(row) && !changed(rows[i - 1])) out.push(i);
-    });
-    return out;
-  });
-
-  const stats = $derived.by(() => {
-    let add = 0;
-    let del = 0;
-    for (const row of rows ?? []) {
-      if (row.type !== "line") continue;
-      if (row.left?.kind === "del") del++;
-      if (row.right?.kind === "add") add++;
-    }
-    return { add, del };
-  });
-
   const selected = $derived(status?.changes.filter((c) => !excluded.includes(c.path)) ?? []);
 
   function toggle(path: string) {
@@ -172,7 +142,6 @@
   async function switchTo(name: string, remote: boolean) {
     if (!status || (onbeforeswitch && !(await onbeforeswitch()))) return;
     const repo = status.root;
-    diff = null;
     await run("Cambio di branch…", () => gitSwitch(repo, name, remote), true);
   }
 
@@ -183,17 +152,8 @@
     await run("Creazione del branch…", () => gitCreateBranch(repo, name, null), true);
   }
 
-  async function showDiff(change: Change) {
-    if (!status) return;
-    try {
-      const text = await gitDiff(status.root, change.path, change.code === "??");
-      diff = { path: change.path, text: text || "Nessuna differenza nel contenuto." };
-      cursor = null;
-      await tick();
-      if (blocks.length) moveTo(blocks[0], "center");
-    } catch (e) {
-      error = String(e);
-    }
+  function showDiff(change: Change) {
+    if (status) ondiff?.(status.root, change);
   }
 
   function commit() {
@@ -203,7 +163,6 @@
     return run("Commit in corso…", async () => {
       await gitCommit(repo, paths, message);
       message = "";
-      diff = null;
     }, true);
   }
 
@@ -228,72 +187,10 @@
   const push = () => status && run("Push in corso…", () => gitPush(status!.root), true);
   const pull = () => status && run("Pull in corso…", () => gitPull(status!.root), true);
 
-  /** Both columns always show the same rows: each one follows the other. */
-  let syncing = false;
-  function sync(from: HTMLDivElement | undefined, to: HTMLDivElement | undefined) {
-    // The lock stops fractional scroll values (display scaling) from bouncing back.
-    if (!from || !to || syncing) return;
-    syncing = true;
-    to.scrollTop = from.scrollTop;
-    to.scrollLeft = from.scrollLeft;
-    requestAnimationFrame(() => (syncing = false));
-  }
-
-  // Both columns get the width of the longer one, so their scroll ranges match.
-  $effect(() => {
-    void rows;
-    const left = leftPane?.firstElementChild as HTMLElement | null | undefined;
-    const right = rightPane?.firstElementChild as HTMLElement | null | undefined;
-    if (!left || !right) return;
-    left.style.width = right.style.width = "";
-    const width = Math.max(left.scrollWidth, right.scrollWidth);
-    left.style.width = right.style.width = `${width}px`;
-  });
-
-  function moveTo(index: number, block: ScrollLogicalPosition = "nearest") {
-    if (!rows?.length) return;
-    cursor = Math.max(0, Math.min(rows.length - 1, index));
-    const el = leftPane?.querySelector<HTMLElement>(`[data-row="${cursor}"]`);
-    if (el && leftPane) {
-      const top = el.offsetTop;
-      const view = leftPane.clientHeight;
-      if (block === "center") leftPane.scrollTop = top - view / 2;
-      else if (top < leftPane.scrollTop) leftPane.scrollTop = top;
-      else if (top + el.offsetHeight > leftPane.scrollTop + view)
-        leftPane.scrollTop = top + el.offsetHeight - view;
-      sync(leftPane, rightPane);
-    }
-  }
-
-  function jump(step: 1 | -1) {
-    if (!blocks.length) return;
-    const at = cursor ?? -1;
-    const next =
-      step > 0 ? (blocks.find((b) => b > at) ?? blocks[0]) : (blocks.findLast((b) => b < at) ?? blocks.at(-1)!);
-    moveTo(next, "center");
-  }
-
-  function diffKeys(event: KeyboardEvent) {
-    const page = Math.max(1, Math.floor((leftPane?.clientHeight ?? 400) / 22) - 1);
-    const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
-    if (event.key === "Escape") diff = null;
-    else if (event.key === "F7") jump(event.shiftKey ? -1 : 1);
-    else if (event.key in moves) moveTo((cursor ?? -1) + moves[event.key]);
-    else if (event.key === "Home" && event.ctrlKey) moveTo(0);
-    else if (event.key === "End" && event.ctrlKey) moveTo((rows?.length ?? 1) - 1);
-    else return;
-    event.preventDefault();
-    event.stopPropagation();
-  }
-
   /** Sets the "some selected" state, which exists only as a DOM property. */
   function indeterminate(el: HTMLInputElement, value: boolean) {
     el.indeterminate = value;
     return { update: (next: boolean) => (el.indeterminate = next) };
-  }
-
-  function focusOnMount(el: HTMLElement) {
-    el.focus();
   }
 </script>
 
@@ -327,7 +224,7 @@
     <div
       class="row"
       class:excluded={excluded.includes(change.path)}
-      class:active={diff?.path === change.path}
+      class:active={diffPath === change.path}
       style:padding-left="{depth * 24 + 6}px"
       style:background-size="{depth * 24}px 100%"
     >
@@ -345,25 +242,6 @@
       <span class="code {kind}" title={label}>{letter}</span>
     </div>
   {/if}
-{/snippet}
-
-{#snippet column(side: "left" | "right")}
-  {#each rows ?? [] as row, i}
-    {#if row.type === "hunk"}
-      <div class="drow hunk" data-row={i}><span class="no"></span><span class="text">{side === "left" ? row.text : ""}</span></div>
-    {:else}
-      {@const cell = side === "left" ? row.left : row.right}
-      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-      <div
-        class="drow {cell ? cell.kind : 'filler'}"
-        class:cursor={cursor === i}
-        data-row={i}
-        onmousedown={() => (cursor = i)}
-      >
-        <span class="no">{cell?.no ?? ""}</span><span class="text">{cell?.text ?? ""}</span>
-      </div>
-    {/if}
-  {/each}
 {/snippet}
 
 <div class="git">
@@ -462,54 +340,6 @@
 </div>
 
 <ContextMenu bind:this={branchMenu} />
-
-{#if diff}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => (diff = null)}>
-    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-    <div
-      class="diff"
-      role="dialog"
-      tabindex="-1"
-      aria-label="Differenze di {diff.path}"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={diffKeys}
-      use:focusOnMount
-    >
-      <div class="diff-head">
-        <FileIcon name={split(diff.path).name} size={18} />
-        <strong>{split(diff.path).name}</strong>
-        <span class="dir">{split(diff.path).dir}</span>
-        <span class="stat plus">+{stats.add}</span>
-        <span class="stat minus">−{stats.del}</span>
-        {#if blocks.length}
-          <span class="blocks">{blocks.length} {blocks.length === 1 ? "blocco" : "blocchi"}</span>
-          <button class="icon-btn up" title="Modifica precedente (Shift+F7)" onclick={() => jump(-1)}>
-            <Icon name="chevron" size={14} stroke={2} />
-          </button>
-          <button class="icon-btn down" title="Modifica successiva (F7)" onclick={() => jump(1)}>
-            <Icon name="chevron" size={14} stroke={2} />
-          </button>
-        {/if}
-        <button class="icon-btn" title="Chiudi (Esc)" onclick={() => (diff = null)}><Icon name="close" size={15} /></button>
-      </div>
-      {#if rows}
-        <div class="sides">
-          <div class="side-head"><span>HEAD</span></div>
-          <div class="side-head"><span>Albero di lavoro</span></div>
-          <div class="pane" bind:this={leftPane} onscroll={() => sync(leftPane, rightPane)}>
-            <div class="rows">{@render column("left")}</div>
-          </div>
-          <div class="pane" bind:this={rightPane} onscroll={() => sync(rightPane, leftPane)}>
-            <div class="rows">{@render column("right")}</div>
-          </div>
-        </div>
-      {:else}
-        <div class="message">{diff.text}</div>
-      {/if}
-    </div>
-  </div>
-{/if}
 
 <style>
   .git {
@@ -715,169 +545,5 @@
   }
   .error {
     padding: 0 14px;
-  }
-
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 50;
-    display: grid;
-    place-items: center;
-    padding: 32px;
-    background: rgba(0, 0, 0, 0.5);
-  }
-  .diff {
-    display: flex;
-    flex-direction: column;
-    width: min(1600px, 100%);
-    height: 100%;
-    overflow: hidden;
-    background: var(--bg-2);
-    border: 1px solid var(--line-2);
-    border-radius: var(--radius-xl);
-    box-shadow: var(--shadow);
-  }
-  .diff-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 10px 10px 16px;
-    border-bottom: 1px solid var(--line);
-    background: var(--bg-1);
-  }
-  .diff-head .dir {
-    flex: 1;
-  }
-  .stat {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    font-weight: 600;
-  }
-  .stat.plus {
-    color: var(--green);
-  }
-  .stat.minus {
-    color: var(--red);
-    margin-right: 6px;
-  }
-  .blocks {
-    color: var(--muted);
-    font-size: 11.5px;
-  }
-  .icon-btn.up :global(svg) {
-    transform: rotate(-90deg);
-  }
-  .icon-btn.down :global(svg) {
-    transform: rotate(90deg);
-  }
-  .diff:focus {
-    outline: none;
-  }
-  .message {
-    padding: 24px;
-    color: var(--text-2);
-  }
-  /* Two half-width columns; each one scrolls the other. */
-  .sides {
-    flex: 1;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    grid-template-rows: auto 1fr;
-  }
-  .side-head {
-    padding: 5px 14px;
-    border-bottom: 1px solid var(--line);
-    background: var(--bg-1);
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-  .side-head + .side-head,
-  .pane + .pane {
-    border-left: 1px solid var(--line-2);
-  }
-  .pane {
-    position: relative;
-    overflow: auto;
-    padding: 6px 0 40vh;
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-    font-variant-ligatures: contextual;
-    user-select: text;
-  }
-  .rows {
-    width: max-content;
-    min-width: 100%;
-  }
-  .drow {
-    display: flex;
-    height: 22px;
-    line-height: 22px;
-    white-space: pre;
-    color: var(--text-2);
-    cursor: text;
-  }
-  .no {
-    position: sticky;
-    left: 0;
-    flex-shrink: 0;
-    width: 52px;
-    padding-right: 12px;
-    background: var(--bg-2);
-    color: var(--faint);
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-    user-select: none;
-  }
-  .text {
-    padding-right: 24px;
-  }
-  .drow.add {
-    background: var(--add-bg);
-    color: var(--text);
-  }
-  .drow.add .no {
-    background: #1f2a24;
-    color: var(--green);
-    box-shadow: inset 3px 0 var(--green);
-  }
-  .drow.del {
-    background: var(--del-bg);
-    color: var(--text);
-  }
-  .drow.del .no {
-    background: #2c2123;
-    color: var(--red);
-    box-shadow: inset 3px 0 var(--red);
-  }
-  .drow.filler {
-    background: repeating-linear-gradient(
-      -45deg,
-      transparent 0 6px,
-      rgba(255, 255, 255, 0.025) 6px 12px
-    );
-  }
-  .drow.hunk {
-    background: var(--accent-softer);
-    color: var(--accent);
-  }
-  .drow.hunk .no {
-    background: #1c2230;
-  }
-  .drow:hover {
-    outline: 1px solid var(--line-2);
-    outline-offset: -1px;
-  }
-  /* The cursor row is marked in both columns at once. */
-  .drow.cursor {
-    outline: 1px solid var(--accent-line);
-    outline-offset: -1px;
-    background-color: var(--accent-softer);
-  }
-  .drow.cursor .no {
-    color: var(--text);
   }
 </style>

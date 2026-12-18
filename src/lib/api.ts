@@ -164,8 +164,9 @@ export const gitSwitch = (root: string, name: string, remote: boolean) =>
 export const gitCreateBranch = (root: string, name: string, start: string | null) =>
   invoke<void>("git_create_branch", { root, name, start });
 
-export const gitDiff = (root: string, path: string, untracked: boolean) =>
-  invoke<string>("git_diff", { root, path, untracked });
+/** The text of a file at HEAD, or null when HEAD does not have it. */
+export const gitHeadFile = (root: string, path: string) =>
+  invoke<string | null>("git_head_file", { root, path });
 
 export const gitCommit = (root: string, paths: string[], message: string) =>
   invoke<void>("git_commit", { root, paths, message });
@@ -246,6 +247,18 @@ export interface TelegramStatus {
 export const telegramStatus = () => invoke<TelegramStatus>("telegram_status");
 export const telegramConnect = (token: string) => invoke<void>("telegram_connect", { token });
 export const telegramDisconnect = () => invoke<void>("telegram_disconnect");
-export const telegramUnpair = () => invoke<void>("telegram_unpair");
+/** A message or file exchanged with the phone. */
+export interface TelegramItem {
+  id: number;
+  incoming: boolean;
+  text: string;
+  file: string | null;
+  /** Milliseconds since 1970. */
+  time: number;
+}
+
+export const telegramItems = () => invoke<TelegramItem[]>("telegram_items");
+export const telegramSendText = (text: string) => invoke<void>("telegram_send_text", { text });
+export const telegramSendFile = (path: string) => invoke<void>("telegram_send_file", { path });
 /** Tells the remote control which folder is open. */
 export const telegramSetRoot = (root: string | null) => invoke<void>("telegram_set_root", { root });

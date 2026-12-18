@@ -4,8 +4,10 @@ use crate::chat::{self, Message};
 use crate::config::{self, Features};
 use crate::context;
 use crate::remote;
+use crate::share::{self, Item};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::async_runtime::JoinHandle;
@@ -18,6 +20,10 @@ const POLL_SECONDS: u64 = 30;
 const MESSAGE_LIMIT: usize = 4000;
 const MAX_MESSAGES: usize = 5;
 const HISTORY: usize = 20;
+/// Shared messages and files kept for the panel.
+const ITEMS: usize = 100;
+/// Uploads and downloads take longer than the other calls.
+const TRANSFER_TIME: Duration = Duration::from_secs(600);
 
 #[derive(Serialize, Clone, Default, PartialEq)]
 pub struct Status {
@@ -35,6 +41,9 @@ struct Inner {
     status: Status,
     /// Folder open in the app.
     root: Option<String>,
+    items: Vec<Item>,
+    /// Id of the latest item.
+    last_item: u64,
 }
 
 #[derive(Default)]
@@ -43,6 +52,8 @@ pub struct TelegramState(Mutex<Inner>);
 struct Bot {
     client: reqwest::Client,
     url: String,
+    /// Address of the files to download.
+    files: String,
 }
 
 /// An API error: the HTTP-like code Telegram gives (0 without one) and a text.
@@ -57,6 +68,10 @@ impl Bot {
             .ok()
             .filter(|u| u.starts_with("http://127.0.0.1:"))
             .unwrap_or_else(|| "https://api.telegram.org".into());
+        Self::at(&base, token)
+    }
+
+    fn at(base: &str, token: &str) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(POLL_SECONDS + 15))
@@ -65,19 +80,19 @@ impl Bot {
         Ok(Self {
             client,
             url: format!("{base}/bot{token}"),
+            files: format!("{base}/file/bot{token}"),
         })
     }
 
     async fn call(&self, method: &str, body: Value) -> Result<Value, ApiError> {
+        let request = self.client.post(format!("{}/{method}", self.url));
+        Self::answer(request.json(&body)).await
+    }
+
+    async fn answer(request: reqwest::RequestBuilder) -> Result<Value, ApiError> {
         // `without_url`: the address holds the token and must not reach an error text.
         let network = |e: reqwest::Error| ApiError(0, e.without_url().to_string());
-        let response = self
-            .client
-            .post(format!("{}/{method}", self.url))
-            .json(&body)
-            .send()
-            .await
-            .map_err(network)?;
+        let response = request.send().await.map_err(network)?;
         let mut value: Value = response.json().await.map_err(network)?;
         if value["ok"] == true {
             Ok(value["result"].take())
@@ -86,6 +101,44 @@ impl Bot {
             let text = value["description"].as_str().unwrap_or("Errore di Telegram.");
             Err(ApiError(code, text.to_string()))
         }
+    }
+
+    async fn upload(&self, chat: i64, name: String, content: Vec<u8>) -> Result<(), ApiError> {
+        let part = reqwest::multipart::Part::bytes(content).file_name(name);
+        // Telegram reads the plain name, not the encoded `filename*` form.
+        let form = reqwest::multipart::Form::new()
+            .percent_encode_noop()
+            .text("chat_id", chat.to_string())
+            .part("document", part);
+        let request = self.client.post(format!("{}/sendDocument", self.url));
+        Self::answer(request.multipart(form).timeout(TRANSFER_TIME))
+            .await
+            .map(|_| ())
+    }
+
+    async fn download(&self, file_id: &str) -> Result<Vec<u8>, String> {
+        let network = |e: reqwest::Error| e.without_url().to_string();
+        let file = self
+            .call("getFile", json!({ "file_id": file_id }))
+            .await
+            .map_err(|e| e.1)?;
+        let path = file["file_path"].as_str().ok_or("Telegram non ha dato il file.")?;
+        let mut response = self
+            .client
+            .get(format!("{}/{path}", self.files))
+            .timeout(TRANSFER_TIME)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(network)?;
+        let mut content = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(network)? {
+            content.extend_from_slice(&chunk);
+            if content.len() as u64 > share::RECEIVE_LIMIT {
+                return Err("Il file supera il limite di 20 MB.".into());
+            }
+        }
+        Ok(content)
     }
 
     async fn send(&self, chat: i64, text: &str) {
@@ -98,8 +151,8 @@ impl Bot {
     }
 }
 
-/// Cuts a long reply at line ends; after some messages the rest is dropped.
-fn split(text: &str) -> Vec<String> {
+/// Cuts a text at line ends; returns the messages and what does not fit in them.
+fn cut(text: &str) -> (Vec<String>, &str) {
     let mut parts = Vec::new();
     let mut rest = text.trim_end();
     while !rest.is_empty() && parts.len() < MAX_MESSAGES {
@@ -119,13 +172,19 @@ fn split(text: &str) -> Vec<String> {
         parts.push(rest[..cut].to_string());
         rest = rest[cut..].trim_start_matches('\n');
     }
+    parts.retain(|p: &String| !p.trim().is_empty());
+    (parts, rest)
+}
+
+/// Like `cut`, for a reply: what does not fit is dropped.
+fn split(text: &str) -> Vec<String> {
+    let (mut parts, rest) = cut(text);
     if !rest.is_empty() {
         let note = format!("\n(troncato: {} caratteri in più)", rest.chars().count());
         if let Some(last) = parts.last_mut() {
             last.push_str(&note);
         }
     }
-    parts.retain(|p| !p.trim().is_empty());
     if parts.is_empty() {
         parts.push("(nessun testo)".into());
     }
@@ -199,7 +258,7 @@ fn folder_text(root: &str) -> String {
         .join("\n\n")
 }
 
-/// A message without "/": the assistant answers with the project as context.
+/// "/ai": the assistant answers with the project as context.
 async fn ask(app: &AppHandle, history: &mut Vec<Message>, text: &str) -> Result<String, String> {
     if !config::features(app).ai {
         return Err("L'assistente AI è disattivato nelle impostazioni dell'IDE.".into());
@@ -230,6 +289,45 @@ async fn ask(app: &AppHandle, history: &mut Vec<Message>, text: &str) -> Result<
     Ok(answer)
 }
 
+/// Adds a shared message or file to the list of the panel.
+fn add_item(app: &AppHandle, incoming: bool, text: String, file: Option<String>) {
+    let item = {
+        let state = app.state::<TelegramState>();
+        let mut inner = state.0.lock().unwrap();
+        inner.last_item += 1;
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let item = Item { id: inner.last_item, incoming, text, file, time };
+        inner.items.push(item.clone());
+        let extra = inner.items.len().saturating_sub(ITEMS);
+        inner.items.drain(..extra);
+        item
+    };
+    let _ = app.emit("telegram-item", item);
+}
+
+/// Saves a file sent from the phone and returns the reply for the chat.
+async fn receive(
+    app: &AppHandle,
+    bot: &Bot,
+    file: share::Attachment,
+    caption: &str,
+) -> Result<String, String> {
+    let folder = root(app).ok_or("Apri una cartella nell'IDE, poi invia di nuovo il file.")?;
+    if file.size > share::RECEIVE_LIMIT {
+        return Err(format!("{}: supera il limite di 20 MB.", file.name));
+    }
+    let content = bot.download(&file.file_id).await?;
+    let path = share::save(&folder, &file.name, &content)?;
+    let name = Path::new(&path)
+        .file_name()
+        .map_or_else(|| file.name.clone(), |n| n.to_string_lossy().into_owned());
+    add_item(app, true, caption.to_string(), Some(path));
+    let _ = app.emit("telegram-changed", ());
+    Ok(format!("Ricevuto: {}/{name}", share::INBOX))
+}
+
 /// Why a command cannot run with the features turned off.
 fn blocked(features: Features, command: &str) -> Option<&'static str> {
     match command {
@@ -243,13 +341,12 @@ fn blocked(features: Features, command: &str) -> Option<&'static str> {
     }
 }
 
-/// Answers one message of the paired chat.
+/// Answers one command of the paired chat.
 async fn handle(app: &AppHandle, history: &mut Vec<Message>, text: &str) -> String {
-    if !text.starts_with('/') {
-        return ask(app, history, text).await.unwrap_or_else(|e| e);
-    }
     let (command, rest) = remote::parse(text);
     match command.as_str() {
+        "/ai" if rest.trim().is_empty() => "Uso: /ai domanda".into(),
+        "/ai" => ask(app, history, rest).await.unwrap_or_else(|e| e),
         "/start" | "/aiuto" | "/help" => remote::HELP.into(),
         "/nuova" => {
             history.clear();
@@ -360,18 +457,30 @@ async fn run(app: AppHandle, bot: Bot, mut paired: Option<i64>) {
                 if chat != owner {
                     continue;
                 }
-                let reply = match text {
-                    Some(text) => {
-                        // Confirm the message first: if the command closes the app,
-                        // it must not run again at the next start.
-                        let _ = bot
-                            .call("getUpdates", json!({ "offset": offset, "timeout": 0, "limit": 1 }))
-                            .await;
-                        handle(&app, &mut history, text).await
+                // Confirm the message first: if a command closes the app,
+                // it must not run again at the next start.
+                let _ = bot
+                    .call("getUpdates", json!({ "offset": offset, "timeout": 0, "limit": 1 }))
+                    .await;
+                let reply = match (text, share::attachment(message)) {
+                    (Some(text), _) if text.starts_with('/') => {
+                        Some(handle(&app, &mut history, text).await)
                     }
-                    None => "Accetto solo messaggi di testo.".into(),
+                    (Some(text), _) => {
+                        add_item(&app, true, text.to_string(), None);
+                        None
+                    }
+                    (None, Some(file)) => {
+                        let caption = message["caption"].as_str().unwrap_or("");
+                        Some(receive(&app, &bot, file, caption).await.unwrap_or_else(|e| e))
+                    }
+                    (None, None) => {
+                        Some("Posso ricevere solo testo, foto, audio, video e file.".into())
+                    }
                 };
-                bot.send(chat, &reply).await;
+                if let Some(reply) = reply {
+                    bot.send(chat, &reply).await;
+                }
             } else if let (Some(text), Some(code)) = (text, pairing.as_mut())
                 && code.matches(text)
             {
@@ -429,6 +538,10 @@ pub fn telegram_status(state: State<'_, TelegramState>) -> Status {
     status
 }
 
+fn forget_items(app: &AppHandle) {
+    app.state::<TelegramState>().0.lock().unwrap().items.clear();
+}
+
 /// A new token forgets the paired chat.
 #[tauri::command]
 pub fn telegram_connect(app: AppHandle, token: String) -> Result<(), String> {
@@ -447,6 +560,7 @@ pub fn telegram_connect(app: AppHandle, token: String) -> Result<(), String> {
         c.telegram_token = token;
         c.telegram_chat = None;
     })?;
+    forget_items(&app);
     restart(&app)
 }
 
@@ -456,13 +570,55 @@ pub fn telegram_disconnect(app: AppHandle) -> Result<(), String> {
         c.telegram_token.clear();
         c.telegram_chat = None;
     })?;
+    forget_items(&app);
     restart(&app)
 }
 
+/// The connection and the chat to share with.
+fn peer(app: &AppHandle) -> Result<(Bot, i64), String> {
+    let config = config::load(app)?;
+    match config.telegram_chat {
+        Some(chat) if !config.telegram_token.is_empty() && config::features(app).telegram => {
+            Ok((Bot::new(&config.telegram_token)?, chat))
+        }
+        _ => Err("Nessuna chat Telegram abbinata.".into()),
+    }
+}
+
 #[tauri::command]
-pub fn telegram_unpair(app: AppHandle) -> Result<(), String> {
-    config::update(&app, |c| c.telegram_chat = None)?;
-    restart(&app)
+pub async fn telegram_send_text(app: AppHandle, text: String) -> Result<(), String> {
+    let (bot, chat) = peer(&app)?;
+    let (parts, rest) = cut(text.trim_end());
+    if !rest.is_empty() {
+        return Err("Il testo è troppo lungo: invialo come file.".into());
+    }
+    if parts.is_empty() {
+        return Err("Scrivi un messaggio.".into());
+    }
+    for part in parts {
+        bot.call("sendMessage", json!({ "chat_id": chat, "text": part }))
+            .await
+            .map_err(|e| e.1)?;
+    }
+    add_item(&app, false, text, None);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn telegram_send_file(app: AppHandle, path: String) -> Result<(), String> {
+    let (bot, chat) = peer(&app)?;
+    let source = path.clone();
+    let (name, content) = tauri::async_runtime::spawn_blocking(move || share::load(&source))
+        .await
+        .map_err(|e| e.to_string())??;
+    bot.upload(chat, name, content).await.map_err(|e| e.1)?;
+    add_item(&app, false, String::new(), Some(path));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn telegram_items(state: State<'_, TelegramState>) -> Vec<Item> {
+    state.0.lock().unwrap().items.clone()
 }
 
 #[tauri::command]
@@ -482,6 +638,62 @@ mod tests {
         assert!(blocked(off, "/cat").is_none());
         let on = Features { git: true, terminal: true, ..off };
         assert!(blocked(on, "/push").is_none() && blocked(on, "/run").is_none());
+    }
+
+    /// A server on this PC that answers one request and returns what it received.
+    fn serve(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut data = Vec::new();
+            let mut chunk = [0; 4096];
+            loop {
+                let n = socket.read(&mut chunk).unwrap();
+                data.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&data);
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let length = head
+                    .lines()
+                    .find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok())
+                    .unwrap_or(0);
+                if n == 0 || body.len() >= length {
+                    break;
+                }
+            }
+            let length = reply.len();
+            let head = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {length}");
+            write!(socket, "{head}\r\n\r\n{reply}").unwrap();
+            String::from_utf8_lossy(&data).into_owned()
+        });
+        (base, server)
+    }
+
+    #[test]
+    fn uploads_a_file_with_its_name() {
+        let (base, server) = serve(r#"{"ok":true,"result":{}}"#);
+        let bot = Bot::at(&base, "1:a").unwrap();
+        let send = bot.upload(42, "città nuova.txt".into(), b"ciao".to_vec());
+        tauri::async_runtime::block_on(send).unwrap();
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /bot1:a/sendDocument "), "{request}");
+        assert!(request.contains(r#"name="document"; filename="città nuova.txt""#), "{request}");
+        assert!(request.contains("42") && request.contains("ciao"));
+    }
+
+    #[test]
+    fn keeps_the_token_out_of_download_errors() {
+        let (base, server) = serve(r#"{"ok":false,"error_code":400,"description":"troppo grande"}"#);
+        let bot = Bot::at(&base, "1:segreto").unwrap();
+        let error = tauri::async_runtime::block_on(bot.download("x")).unwrap_err();
+        assert_eq!(error, "troppo grande");
+        server.join().unwrap();
+        let bot = Bot::at("http://127.0.0.1:1", "1:segreto").unwrap();
+        let error = tauri::async_runtime::block_on(bot.download("x")).unwrap_err();
+        assert!(!error.contains("segreto"), "{error}");
     }
 
     #[test]

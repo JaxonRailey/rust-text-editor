@@ -228,7 +228,7 @@ export const editorTheme = EditorView.theme(
     ".cm-button:active": { backgroundImage: "none", backgroundColor: "var(--bg-5)" },
 
     ".cm-highlightSpace": {
-      backgroundImage: `radial-gradient(circle at 50% 55%, ${c.guide} 20%, transparent 0)`,
+      backgroundImage: `radial-gradient(circle at 50% 55%, ${c.guide} 11%, transparent 0)`,
     },
     ".cm-highlightTab": {
       backgroundImage: `linear-gradient(to right, transparent 0 15%, ${c.guide} 15% 85%, transparent 85%)`,

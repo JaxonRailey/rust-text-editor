@@ -26,6 +26,7 @@
     ondelete,
     onchanged,
     onerror,
+    onshare,
   }: {
     root: string;
     active: string | null;
@@ -35,6 +36,8 @@
     ondelete: (path: string, isDir: boolean) => void;
     onchanged: () => void;
     onerror: (message: string) => void;
+    /** Sends a file to the phone; absent without a paired chat. */
+    onshare?: (path: string) => void;
   } = $props();
 
   let entries = $state<Entry[]>([]);
@@ -131,6 +134,9 @@
       items.push({ label: "Rinomina", keys: "F2", run: () => rename(entry.path) });
       if (!entry.is_dir) items.push({ label: "Duplica", run: () => void duplicate(entry.path) });
       items.push({ label: "Elimina", keys: "Canc", run: () => ondelete(entry.path, entry.is_dir) });
+      if (onshare && !entry.is_dir) {
+        items.push({ label: "Invia a Telegram", run: () => onshare(entry.path) });
+      }
     }
     void menu.show(event, items);
   }

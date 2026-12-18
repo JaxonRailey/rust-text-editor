@@ -21,10 +21,12 @@
     replaceFiles,
     replaceText,
     telegramSetRoot,
+    telegramSendFile,
     telegramStatus,
     type TelegramStatus,
     within,
     writeFile,
+    type Change,
     type SearchMatch,
     type SearchRequest,
   } from "$lib/api";
@@ -46,7 +48,9 @@
   import GitGraph from "$lib/GitGraph.svelte";
   import GitPanel from "$lib/GitPanel.svelte";
   import SearchPanel from "$lib/SearchPanel.svelte";
+  import DiffView from "$lib/DiffView.svelte";
   import TelegramPanel from "$lib/TelegramPanel.svelte";
+  import TelegramChat from "$lib/TelegramChat.svelte";
   import Resizer from "$lib/Resizer.svelte";
   import Terminal from "$lib/Terminal.svelte";
 
@@ -70,8 +74,20 @@
     path: string;
     title: string;
   }
-  type Tab = Doc | TermTab | GraphTab | SettingsTab;
+  /** The changes of a file against HEAD, shown as a tab. */
+  interface DiffTab {
+    kind: "diff";
+    path: string;
+    title: string;
+    repo: string;
+    /** File path in the repository, with "/" separators. */
+    rel: string;
+    from: string | null;
+    code: string;
+  }
+  type Tab = Doc | TermTab | GraphTab | SettingsTab | DiffTab;
   const isDoc = (tab: Tab): tab is Doc => !("kind" in tab);
+  const isDiff = (tab: Tab): tab is DiffTab => "kind" in tab && tab.kind === "diff";
   const isTerm = (tab: Tab): tab is TermTab => "kind" in tab && tab.kind === "terminal";
   /** The last open folder, saved between sessions. */
   const FOLDER_KEY = "workspace.folder";
@@ -82,6 +98,7 @@
   let tabs = $state<Tab[]>([]);
   const docs = $derived(tabs.filter(isDoc));
   const terms = $derived(tabs.filter(isTerm));
+  const diffs = $derived(tabs.filter(isDiff));
   const termViews: Record<string, Terminal> = $state({});
   let termCount = 0;
   let activePath = $state<string | null>(null);
@@ -139,6 +156,195 @@
   /** True after Ctrl+K, while waiting for the second key. */
   let pending = $state(false);
   let editor = $state<Editor>();
+  /** The file shown in the second pane of the split view. */
+  let splitPath = $state<string | null>(null);
+  let splitEditor = $state<Editor>();
+  /** True while the second pane has the focus: save and format act on its file. */
+  let splitFocused = $state(false);
+  const splitDoc = $derived(docs.find((d) => d.path === splitPath) ?? null);
+  const focusedDoc = () => (splitFocused && splitDoc ? splitDoc : active);
+  const focusedEditor = () => (splitFocused && splitDoc ? splitEditor : editor);
+
+  function openSplit(path: string) {
+    if (docs.some((d) => d.path === path)) splitPath = path;
+  }
+
+  function closeSplit() {
+    splitPath = null;
+    splitFocused = false;
+  }
+
+  function toggleSplit() {
+    if (splitPath) closeSplit();
+    else if (active) openSplit(active.path);
+  }
+
+  /**
+   * A tab being dragged. `to` is the gap where it would land (0..tabs.length). Over the
+   * editor, `zone` tells which half would take the file, to split the view.
+   */
+  interface TabDrag {
+    from: number;
+    to: number;
+    /** Pointer position, and where on the tab it was grabbed. */
+    x: number;
+    y: number;
+    grabX: number;
+    grabY: number;
+    width: number;
+    /** Position of every tab when the drag began, relative to the scrolled strip. */
+    rects: { left: number; width: number }[];
+    zone: "left" | "right" | null;
+  }
+  let tabDrag = $state<TabDrag | null>(null);
+  let tabPress: { index: number; x: number; y: number } | null = null;
+  let tabsEl: HTMLDivElement;
+  let bodyEl: HTMLDivElement;
+  /** A see-through copy of the tab, following the pointer. */
+  let ghostEl: HTMLElement | null = null;
+  /** Beyond this distance from the strip (px) a document tab can leave it, to split the view. */
+  const LEAVE_STRIP = 48;
+
+  function makeGhost(tabEl: HTMLElement, rect: DOMRect) {
+    const el = tabEl.cloneNode(true) as HTMLElement;
+    el.removeAttribute("role");
+    el.classList.remove("dragging", "on");
+    Object.assign(el.style, {
+      position: "fixed",
+      left: `${rect.left}px`,
+      top: `${rect.top}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+      margin: "0",
+      transform: "none",
+      transition: "none",
+      zIndex: "60",
+      opacity: "0.65",
+      background: "var(--bg-3, var(--bg-2))",
+      border: "1px solid var(--line-2)",
+      boxShadow: "0 4px 14px rgba(0, 0, 0, 0.4)",
+      pointerEvents: "none",
+    });
+    document.body.appendChild(el);
+    ghostEl = el;
+  }
+
+  function dropGhost() {
+    ghostEl?.remove();
+    ghostEl = null;
+  }
+
+  function tabDown(event: PointerEvent, index: number) {
+    if (event.button !== 0 || (event.target as HTMLElement).closest(".tab-close")) return;
+    tabPress = { index, x: event.clientX, y: event.clientY };
+  }
+
+  /** The gap nearest to a position of the strip, as it was when the drag began. */
+  function gapAt(drag: TabDrag, x: number) {
+    const i = drag.rects.findIndex((r) => x < r.left + r.width / 2);
+    return i < 0 ? drag.rects.length : i;
+  }
+
+  /** How far a tab slides to leave room for the dragged one. */
+  function tabShift(i: number) {
+    if (!tabDrag || i === tabDrag.from) return undefined;
+    const { from, to, width } = tabDrag;
+    if (i > from && i < to) return `translateX(${-width}px)`;
+    if (i < from && i >= to) return `translateX(${width}px)`;
+    return undefined;
+  }
+
+  const inside = (box: DOMRect, x: number, y: number, margin = 0) =>
+    x >= box.left - margin && x <= box.right + margin && y >= box.top - margin && y <= box.bottom + margin;
+
+  function tabMove(event: PointerEvent) {
+    if (!tabPress) return;
+    const box = tabsEl.getBoundingClientRect();
+    if (!tabDrag) {
+      if (Math.hypot(event.clientX - tabPress.x, event.clientY - tabPress.y) < 5) return;
+      const els = [...tabsEl.querySelectorAll<HTMLElement>(".tab")];
+      const mine = els[tabPress.index].getBoundingClientRect();
+      tabDrag = {
+        from: tabPress.index,
+        to: tabPress.index,
+        x: event.clientX,
+        y: event.clientY,
+        grabX: tabPress.x - mine.left,
+        grabY: tabPress.y - mine.top,
+        width: mine.width,
+        rects: els.map((el) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left - box.left + tabsEl.scrollLeft, width: r.width };
+        }),
+        zone: null,
+      };
+      makeGhost(els[tabPress.index], mine);
+    }
+    tabDrag.x = event.clientX;
+    tabDrag.y = event.clientY;
+    // Near the ends the strip scrolls, to reach tabs that are out of view.
+    if (event.clientX < box.left + 24) tabsEl.scrollLeft -= 12;
+    else if (event.clientX > box.right - 24) tabsEl.scrollLeft += 12;
+    const body = bodyEl.getBoundingClientRect();
+    const free = isDoc(tabs[tabDrag.from]) && !inside(box, event.clientX, event.clientY, LEAVE_STRIP);
+    if (ghostEl) {
+      const slot = tabDrag.rects[tabDrag.from];
+      if (free) {
+        ghostEl.style.left = `${event.clientX - tabDrag.grabX}px`;
+        ghostEl.style.top = `${event.clientY - tabDrag.grabY}px`;
+      } else {
+        // On the rail: it only slides along the strip.
+        const left = event.clientX - tabDrag.grabX;
+        ghostEl.style.left = `${Math.min(Math.max(left, box.left), Math.max(box.left, box.right - slot.width))}px`;
+        ghostEl.style.top = `${box.top}px`;
+      }
+    }
+    if (!free) {
+      tabDrag.zone = null;
+      tabDrag.to = gapAt(tabDrag, event.clientX - box.left + tabsEl.scrollLeft);
+    } else if (inside(body, event.clientX, event.clientY)) {
+      tabDrag.zone = event.clientX < body.left + body.width / 2 ? "left" : "right";
+      tabDrag.to = tabDrag.from;
+    } else {
+      tabDrag.zone = null;
+      tabDrag.to = tabDrag.from;
+    }
+  }
+
+  function tabCancel() {
+    dropGhost();
+    tabPress = null;
+    tabDrag = null;
+  }
+
+  /** A tab dropped on a half of the editor: the file goes to that side. */
+  function dropOnEditor(tab: Tab, zone: "left" | "right") {
+    if (!isDoc(tab)) return;
+    if (zone === "right") openSplit(tab.path);
+    else if (splitPath) activate(tab.path);
+    else {
+      // With no split yet, the file goes to the left and the one in front to the right.
+      const before = active;
+      activate(tab.path);
+      if (before && before.path !== tab.path) openSplit(before.path);
+    }
+  }
+
+  function tabUp() {
+    const drag = tabDrag;
+    const tab = drag ? tabs[drag.from] : undefined;
+    tabCancel();
+    if (!drag || !tab) return;
+    // The release must not also count as a click on a tab.
+    const swallow = (event: Event) => event.stopPropagation();
+    window.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener("click", swallow, { capture: true }));
+    if (drag.zone) return dropOnEditor(tab, drag.zone);
+    const to = drag.to > drag.from ? drag.to - 1 : drag.to;
+    if (to === drag.from) return;
+    tabs.splice(drag.from, 1);
+    tabs.splice(to, 0, tab);
+  }
   let leftPane: HTMLElement;
   let zoom = 1;
   const closed: string[] = [];
@@ -176,6 +382,22 @@
   let telegram = $state<TelegramStatus>({ state: "off", bot: null, code: null, message: null });
   $effect(() => void telegramSetRoot(root));
 
+  const paired = $derived(prefs.telegram && telegram.state === "connected");
+
+  /** Sends a file of the explorer to the phone: the saved version, not the tab. */
+  async function shareFile(path: string) {
+    const tab = docs.find((d) => d.path === path);
+    const unsaved = "Il file ha modifiche non salvate: parte la versione su disco. Inviare?";
+    if (tab && dirty(tab) && !(await ask(unsaved, { kind: "warning" }))) return;
+    error = "";
+    showSidebar("telegram");
+    try {
+      await telegramSendFile(path);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
   /** Telegram changed files: refresh the panels and the open tabs without unsaved work. */
   async function syncFromDisk() {
     version++;
@@ -198,6 +420,7 @@
     doc.content = doc.saved = file.content.replace(/\r\n?/g, "\n");
     doc.mtime = file.mtime;
     editor?.reload(doc);
+    splitEditor?.reload(doc);
     if (doc.path === settingsFile.path) void loadSettings();
   }
 
@@ -486,6 +709,30 @@
     );
   }
 
+  /** Opens the changes of a file in a tab, or shows the one already open. */
+  function openDiff(repo: string, change: Change) {
+    const path = `diff:${repo}|${change.path}`;
+    if (!tabs.some((t) => t.path === path)) {
+      tabs.push({
+        kind: "diff",
+        path,
+        title: `${baseName(change.path)} (diff)`,
+        repo,
+        rel: change.path,
+        from: change.orig_path,
+        code: change.code,
+      });
+    }
+    activate(path);
+  }
+
+  /** The unsaved text of a file open in the editor, which the diff compares. */
+  function liveText(repo: string, rel: string) {
+    const same = (p: string) => p.replaceAll("/", "\\").toLowerCase();
+    const path = same(`${repo}/${rel}`);
+    return docs.find((d) => same(d.path) === path)?.content ?? null;
+  }
+
   function newTerminal() {
     if (!prefs.terminal) return;
     termCount++;
@@ -557,6 +804,7 @@
     // A second Ctrl+W may arrive while the question is still open.
     if (index < 0) return;
     tabs.splice(index, 1);
+    if (tab.path === splitPath) closeSplit();
     recent = recent.filter((p) => p !== tab.path);
     if (activePath !== tab.path) return;
     const next = tabs[Math.min(index, tabs.length - 1)];
@@ -568,6 +816,8 @@
   function renamed(from: string, to: string) {
     const map = (path: string) => (within(path, from) ? to + path.slice(from.length) : path);
     editor?.rename(map);
+    splitEditor?.rename(map);
+    if (splitPath) splitPath = map(splitPath);
     for (const doc of docs) doc.path = map(doc.path);
     if (activePath) activePath = map(activePath);
     recent = recent.map(map);
@@ -597,7 +847,7 @@
     }
     error = "";
     try {
-      await editor?.format();
+      await (splitFocused && splitDoc?.path === doc.path ? splitEditor : editor)?.format();
     } catch (e) {
       // Prettier adds a code frame after the first line.
       const message = String(e instanceof Error ? e.message : e).split("\n")[0];
@@ -620,8 +870,16 @@
   let tabMenu: ContextMenu;
 
   function showTabMenu(event: MouseEvent, tab: Tab) {
+    const doc = isDoc(tab) ? tab : null;
     void tabMenu.show(event, [
       { label: "Chiudi", keys: "Ctrl+W", run: () => void close(tab) },
+      ...(doc
+        ? [
+            splitPath === doc.path
+              ? { label: "Chiudi la divisione", keys: "Ctrl+\\", run: closeSplit }
+              : { label: "Dividi a destra", keys: "Ctrl+\\", run: () => openSplit(doc.path) },
+          ]
+        : []),
       { label: "Chiudi le altre", disabled: tabs.length < 2, run: () => void closeAll(tab) },
       { label: "Chiudi tutte", keys: "Ctrl+K Ctrl+W", run: () => void closeAll() },
     ]);
@@ -674,6 +932,7 @@
       branch = null;
       const graph = tabs.find((t) => t.path === GRAPH);
       if (graph) untrack(() => removeTab(graph));
+      for (const tab of diffs) untrack(() => removeTab(tab));
     }
     if ((sidebar === "git" && !prefs.git) || (sidebar === "telegram" && !prefs.telegram)) {
       sidebar = "files";
@@ -719,9 +978,16 @@
   const withActiveTab = (run: (tab: Tab) => void) => () => activeTab && run(activeTab);
 
   const shortcuts: Record<string, () => unknown> = {
-    "ctrl+s": withActive(save),
+    "ctrl+s": () => {
+      const doc = focusedDoc();
+      if (doc) void save(doc);
+    },
+    "ctrl+\\": toggleSplit,
     "ctrl+o": pickFile,
-    "shift+alt+f": withActive(format),
+    "shift+alt+f": () => {
+      const doc = focusedDoc();
+      if (doc) void format(doc);
+    },
     "ctrl+w": withActiveTab(close),
     "ctrl+f4": withActiveTab(close),
     "ctrl+shift+t": reopen,
@@ -743,7 +1009,7 @@
     "ctrl+shift+g": () => showSidebar("git"),
     "ctrl+0": () => showSidebar(sidebar),
     "ctrl+1": () => editor?.focus(),
-    "alt+z": () => active && editor?.toggleWrap(),
+    "alt+z": () => active && focusedEditor()?.toggleWrap(),
     "ctrl+=": () => setZoom(zoom + 0.1),
     "ctrl+shift+=": () => setZoom(zoom + 0.1),
     "ctrl+numpadadd": () => setZoom(zoom + 0.1),
@@ -782,7 +1048,8 @@
       // The second key is consumed even when it means nothing.
       pending = false;
       const command = chordCommands[name];
-      run = chords[name] ?? (command && editor?.hasFocus() ? () => editor?.run(command) : () => {});
+      const focused = [editor, splitEditor].find((e) => e?.hasFocus());
+      run = chords[name] ?? (command && focused ? () => focused.run(command) : () => {});
     } else if (name === "ctrl+k") {
       run = () => (pending = true);
     } else {
@@ -839,7 +1106,11 @@
   onkeydowncapture={keydown}
   onkeyup={keyup}
   onfocus={() => (version++, void reloadChanged())}
-  onblur={() => (pending = false)}
+  onblur={() => ((pending = false), tabCancel())}
+  onpointermove={tabMove}
+  onpointerup={tabUp}
+  onpointercancel={tabCancel}
+  onkeydown={(event) => event.key === "Escape" && tabCancel()}
 />
 
 <main
@@ -856,6 +1127,8 @@
     settings={activePath === SETTINGS}
     onsettings={openSettings}
     {available}
+    terminals={terms.length}
+    onterminal={prefs.terminal ? newTerminal : undefined}
   />
 
   <aside class="left" bind:this={leftPane}>
@@ -884,8 +1157,12 @@
       </div>
     </header>
     <div class="scroll">
-      <div hidden={sidebar !== "telegram"}>
-        <TelegramPanel status={telegram} />
+      <div class="telegram" hidden={sidebar !== "telegram"}>
+        {#if paired}
+          <TelegramChat status={telegram} {root} onopen={openFile} />
+        {:else}
+          <TelegramPanel status={telegram} />
+        {/if}
       </div>
       {#if !root}
         <div class="empty" hidden={sidebar === "telegram"}>
@@ -912,6 +1189,7 @@
               ondelete={remove}
               onchanged={() => version++}
               onerror={(message) => (error = message)}
+              onshare={paired ? shareFile : undefined}
             />
           </div>
           <div hidden={sidebar !== "search"}>
@@ -934,6 +1212,8 @@
                 onchanged={() => void syncFromDisk()}
                 onbeforeswitch={confirmSwitch}
                 ongraph={openGraph}
+                ondiff={openDiff}
+                diffPath={activeTab && isDiff(activeTab) ? activeTab.rel : null}
               />
             </div>
           {/if}
@@ -944,13 +1224,17 @@
 
   <section class="center">
     <div class="tabbar">
-      <div class="tabs" role="tablist">
-        {#each tabs as tab (tab.path)}
+      <div class="tabs" role="tablist" bind:this={tabsEl}>
+        {#each tabs as tab, i (tab.path)}
           <div
             class="tab"
             class:on={tab.path === activePath}
             class:dirty={dirty(tab)}
             class:exited={isTerm(tab) && tab.exited}
+            class:term={isTerm(tab)}
+            class:dragging={tabDrag?.from === i}
+            style:transform={tabShift(i)}
+            onpointerdown={(event) => tabDown(event, i)}
             role="tab"
             aria-selected={tab.path === activePath}
             tabindex="-1"
@@ -966,6 +1250,11 @@
               <button class="tab-main" title="Impostazioni (Ctrl+,)" onclick={() => activate(tab.path)}>
                 <Icon name="settings" size={15} />
                 <span class="tab-name">Impostazioni</span>
+              </button>
+            {:else if isDiff(tab)}
+              <button class="tab-main" title="{tab.rel} — differenze con HEAD" onclick={() => activate(tab.path)}>
+                <Icon name="git" size={15} />
+                <span class="tab-name">{tab.title}</span>
               </button>
             {:else if isTerm(tab)}
               <button class="tab-main" title={tab.cwd ?? tab.title} onclick={() => activate(tab.path)}>
@@ -1007,13 +1296,13 @@
         </button>
         <button
           class="icon-btn"
-          hidden={!prefs.terminal && !terms.length}
-          class:on={!!activeTab && isTerm(activeTab)}
-          aria-pressed={!!activeTab && isTerm(activeTab)}
-          title={terms.length ? "Mostra/nascondi il terminale (Ctrl+`)" : "Apri un terminale (Ctrl+`)"}
-          onclick={toggleTerminal}
+          hidden={!docs.length}
+          class:on={!!splitPath}
+          aria-pressed={!!splitPath}
+          title={splitPath ? "Chiudi la divisione (Ctrl+\\)" : "Dividi l'editor a destra (Ctrl+\\)"}
+          onclick={toggleSplit}
         >
-          <Icon name="terminal" size={15} />
+          <Icon name="split" size={15} />
         </button>
         <button
           class="icon-btn"
@@ -1027,9 +1316,8 @@
         </button>
       </div>
     </div>
-    {#if tabs.length}
-      {#if active}
-        <div class="crumbs" title={active.path}>
+{#snippet crumbBar(doc0: Doc)}
+        <div class="crumbs" title={doc0.path}>
           {#each crumbs as crumb, i}
             {#if i}<span class="sep"><Icon name="chevron" size={10} stroke={2} /></span>{/if}
             {#if i === crumbs.length - 1}
@@ -1038,8 +1326,8 @@
               <span class="crumb">{crumb}</span>
             {/if}
           {/each}
-          {#if isMarkdown(active.path)}
-            {@const doc = active}
+          {#if isMarkdown(doc0.path)}
+            {@const doc = doc0}
             <div class="modes" role="group" aria-label="Modalità Markdown">
               <button
                 class:on={!doc.preview}
@@ -1056,6 +1344,12 @@
             </div>
           {/if}
         </div>
+{/snippet}
+    {#if tabs.length}
+      {#if active}
+        {#if !(editorDoc && splitDoc)}
+          {@render crumbBar(active)}
+        {/if}
       {/if}
     {/if}
     {#if error}
@@ -1065,16 +1359,53 @@
         <button class="icon-btn" title="Chiudi" onclick={() => (error = "")}><Icon name="close" size={13} /></button>
       </div>
     {/if}
-    <div class="body">
+    <div class="body" bind:this={bodyEl}>
+      {#if tabDrag?.zone}
+        <div class="drop-zone" style:left={tabDrag.zone === "left" ? "0" : "50%"}></div>
+      {/if}
       <!-- Terminals stay mounted while hidden, so the shell and its scrollback survive. -->
       {#each terms as term (term.path)}
         <div class="term" hidden={term.path !== activePath}>
           <Terminal bind:this={termViews[term.path]} cwd={term.cwd} onexit={() => (term.exited = true)} />
         </div>
       {/each}
+      <!-- Kept mounted while hidden, so the scroll position stays. -->
+      {#each diffs as diff (diff.path)}
+        <div class="file" hidden={diff.path !== activePath}>
+          <DiffView
+            repo={diff.repo}
+            path={diff.rel}
+            from={diff.from}
+            code={diff.code}
+            {version}
+            live={liveText(diff.repo, diff.rel)}
+            onopen={openFile}
+          />
+        </div>
+      {/each}
       {#if editorDoc}
-        <div class="file" hidden={!active}>
-          <Editor bind:this={editor} doc={editorDoc} open={docs.map((d) => d.path)} />
+        <div class="file panes" hidden={!active}>
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div class="pane" class:first={splitDoc} onfocusin={() => (splitFocused = false)}>
+            {#if splitDoc && active}{@render crumbBar(active)}{/if}
+            <Editor bind:this={editor} doc={editorDoc} open={docs.map((d) => d.path)} />
+          </div>
+          {#if splitDoc}
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="pane second" onfocusin={() => (splitFocused = true)}>
+              <div class="pane-head">
+                <FileIcon name={baseName(splitDoc.path)} size={14} />
+                <span class="name" title={splitDoc.path}>{baseName(splitDoc.path)}</span>
+                {#if dirty(splitDoc)}<span class="unsaved" title="Non salvato"></span>{/if}
+                <button class="icon-btn" title="Chiudi la divisione" onclick={closeSplit}>
+                  <Icon name="close" size={13} />
+                </button>
+              </div>
+              <div class="pane-body">
+                <Editor bind:this={splitEditor} doc={splitDoc} open={docs.map((d) => d.path)} />
+              </div>
+            </div>
+          {/if}
         </div>
       {/if}
       <!-- Mounted while its tab is open, so a form being filled in is not lost. -->
@@ -1311,6 +1642,10 @@
     overflow: auto;
     user-select: none;
   }
+  /* The chat fills the panel, with the composer at the bottom. */
+  .telegram:not([hidden]) {
+    height: 100%;
+  }
   .root {
     display: flex;
     align-items: center;
@@ -1396,7 +1731,9 @@
     white-space: nowrap;
     transition:
       background-color var(--fast),
-      color var(--fast);
+      color var(--fast),
+      transform 160ms var(--ease, ease),
+      opacity 160ms;
   }
   .tab:hover {
     background: var(--bg-2);
@@ -1415,6 +1752,20 @@
     top: 0;
     height: 2px;
     background: var(--accent);
+  }
+  /* Terminal tabs are green, so they stand out from the files. */
+  .tab.term {
+    background: color-mix(in srgb, var(--green) 7%, var(--bg-1));
+  }
+  .tab.term:hover,
+  .tab.term.on {
+    background: color-mix(in srgb, var(--green) 15%, var(--bg-1));
+  }
+  .tab.term.on::before {
+    background: var(--green);
+  }
+  .tab.term .tab-main :global(.icon) {
+    color: var(--green);
   }
   .tab-main {
     display: flex;
@@ -1533,12 +1884,85 @@
     flex: 1;
   }
   .body {
+    position: relative;
     flex: 1;
     min-height: 0;
   }
   .term,
   .file {
     height: 100%;
+  }
+  /* The editor, alone or split in two panes side by side. */
+  .panes:not([hidden]) {
+    display: flex;
+  }
+  .pane {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 100%;
+  }
+  .pane.first {
+    display: flex;
+    flex-direction: column;
+  }
+  .pane.first > :global(:last-child) {
+    flex: 1;
+    min-height: 0;
+  }
+  .pane.second {
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--line-2);
+  }
+  .pane-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-shrink: 0;
+    height: 26px;
+    padding: 0 4px 0 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--text-2);
+    font-size: 12px;
+  }
+  .pane-head .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .unsaved {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-2);
+  }
+  .pane-body {
+    flex: 1;
+    min-height: 0;
+  }
+  /* Reordering tabs: a bar shows where the tab lands. */
+  .tab.dragging {
+    opacity: 0.3;
+  }
+  /* Over the editor: the half that would take the file. */
+  .drop-zone {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 20;
+    width: 50%;
+    border: 2px solid var(--accent-line);
+    background: var(--accent-soft);
+    pointer-events: none;
+    transition: left 140ms var(--ease, ease);
+    animation: zone-in 140ms ease-out;
+  }
+  @keyframes zone-in {
+    from {
+      opacity: 0;
+    }
   }
   .no-graph {
     margin: 0;

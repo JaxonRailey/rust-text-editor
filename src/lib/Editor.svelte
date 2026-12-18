@@ -14,7 +14,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { isolateHistory } from "@codemirror/commands";
-  import { Compartment, EditorState } from "@codemirror/state";
+  import { Compartment, EditorState, Transaction } from "@codemirror/state";
   import { EditorView, highlightWhitespace, type Command } from "@codemirror/view";
   import { editorSetup } from "./editorKeys";
   import { formatText } from "./format";
@@ -206,7 +206,15 @@
     if (current && open.includes(current)) states.set(current, view.state);
     current = target.path;
     previewing = preview;
-    view.setState(states.get(current) ?? createState(target));
+    // Another view of the same file may have changed it while this one was elsewhere.
+    let state = states.get(current);
+    if (state && state.doc.toString() !== target.content) {
+      state = state.update({
+        changes: difference(state.doc.toString(), target.content),
+        annotations: Transaction.addToHistory.of(false),
+      }).state;
+    }
+    view.setState(state ?? createState(target));
     // A cached state may predate the last Alt+Z or settings change.
     view.dispatch({ effects: settings() });
     loadLanguage(current);
@@ -223,6 +231,18 @@
     // Forget closed files, so reopening one reads it again.
     for (const path of states.keys()) if (!open.includes(path)) states.delete(path);
     show(doc);
+  });
+
+  // The text may change from outside, for example in the other pane of a split view.
+  $effect(() => {
+    const text = doc.content;
+    if (!view || doc.path !== current) return;
+    const now = view.state.doc.toString();
+    if (now === text) return;
+    view.dispatch({
+      changes: difference(now, text),
+      annotations: Transaction.addToHistory.of(false),
+    });
   });
 
   $effect(() => {

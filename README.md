@@ -13,6 +13,7 @@ Il progetto è alla prima versione.
 - Live server locale con ricarica automatica.
 - Chat AI con provider compatibili con le API di OpenAI, che può modificare i file del progetto.
 - Controllo remoto con un bot Telegram.
+- Condivisione di testo e file tra PC e telefono con lo stesso bot.
 
 Git, terminale, AI e Telegram si possono disattivare dalle impostazioni.
 
@@ -63,6 +64,12 @@ La firma protegge gli aggiornamenti. Non è una firma Authenticode: Windows Smar
 ## Configurazione della chat
 Imposta Base URL, chiave API e modello nelle impostazioni (`Ctrl+,`).
 `config.example.json` mostra il formato del file.
+
+## Condivisione con Telegram
+- Dal PC usa il pannello Telegram, oppure il tasto destro su un file: "Invia a Telegram" (massimo 50 MB).
+- Dal telefono invia testo, foto o file al bot (massimo 20 MB).
+- I file ricevuti vanno nella cartella `telegram/` del progetto aperto. Aggiungila a `.gitignore` se non va nel repository.
+- Per parlare con l'assistente scrivi `/ai domanda`.
 
 ## Sicurezza e privacy
 - La chiave API e il token Telegram sono salvati **in chiaro** in `%APPDATA%\dev.texteditor.app\config.json`.

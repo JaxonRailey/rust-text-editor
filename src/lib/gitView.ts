@@ -1,4 +1,4 @@
-// Pure helpers for the Git panel: the change tree and the side-by-side diff.
+// Pure helper for the Git panel: the change tree.
 import type { Change } from "./api";
 
 export interface ChangeFolder {
@@ -50,68 +50,4 @@ export function changeTree(changes: Change[]): ChangeNode[] {
   };
   sort(root.children);
   return root.children;
-}
-
-/** One side of a diff row: `null` is filler where the other side has a line. */
-export interface Side {
-  no: number;
-  text: string;
-  kind: "same" | "add" | "del";
-}
-
-export type DiffRow =
-  | { type: "line"; left: Side | null; right: Side | null }
-  | { type: "hunk"; text: string };
-
-/**
- * Splits a unified diff into aligned rows for two columns.
- * Returns `null` when the text is not a diff (a message such as "binary file").
- */
-export function sideBySide(diff: string): DiffRow[] | null {
-  const lines = diff.split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  const rows: DiffRow[] = [];
-  const hasHunks = lines.some((l) => l.startsWith("@@"));
-  // An untracked file comes as "+" lines with no header.
-  if (!hasHunks && !(lines.length && lines.every((l) => l.startsWith("+")))) return null;
-
-  let oldNo = 1;
-  let newNo = 1;
-  let inHunk = !hasHunks;
-  let dels: Side[] = [];
-  let adds: Side[] = [];
-  const flush = () => {
-    for (let i = 0; i < Math.max(dels.length, adds.length); i++) {
-      rows.push({ type: "line", left: dels[i] ?? null, right: adds[i] ?? null });
-    }
-    dels = [];
-    adds = [];
-  };
-
-  for (const line of lines) {
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
-    if (hunk) {
-      flush();
-      oldNo = Number(hunk[1]);
-      newNo = Number(hunk[2]);
-      inHunk = true;
-      // With full context there is one hunk: its header adds nothing.
-      if (rows.length || oldNo > 1 || newNo > 1) rows.push({ type: "hunk", text: line });
-      continue;
-    }
-    if (!inHunk || line.startsWith("\\")) continue;
-    const body = line.slice(1).replace(/\r$/, "");
-    if (line.startsWith("-")) dels.push({ no: oldNo++, text: body, kind: "del" });
-    else if (line.startsWith("+")) adds.push({ no: newNo++, text: body, kind: "add" });
-    else {
-      flush();
-      rows.push({
-        type: "line",
-        left: { no: oldNo++, text: body, kind: "same" },
-        right: { no: newNo++, text: body, kind: "same" },
-      });
-    }
-  }
-  flush();
-  return rows;
 }

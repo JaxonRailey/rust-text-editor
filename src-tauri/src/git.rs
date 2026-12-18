@@ -171,6 +171,19 @@ pub(crate) fn diff(root: &str, path: &str, untracked: bool) -> Result<String, St
     git(root, &[&base[..], &[target, "--", path]].concat())
 }
 
+/// The text of a file at HEAD; `None` when HEAD has no such file (new file, no commit yet).
+pub(crate) fn head_file(root: &str, path: &str) -> Result<Option<String>, String> {
+    let spec = format!("HEAD:{path}");
+    if git(root, &["cat-file", "-e", &spec]).is_err() {
+        return Ok(None);
+    }
+    let text = git(root, &["show", &spec])?;
+    if text.contains('\0') {
+        return Err("File binario: nessun confronto.".into());
+    }
+    Ok(Some(text))
+}
+
 pub(crate) fn commit(root: &str, paths: &[String], message: &str) -> Result<(), String> {
     if message.trim().is_empty() {
         return Err("Scrivi un messaggio di commit.".into());
@@ -413,8 +426,8 @@ pub async fn git_status(dir: String) -> Result<Option<Status>, String> {
 }
 
 #[tauri::command]
-pub async fn git_diff(root: String, path: String, untracked: bool) -> Result<String, String> {
-    blocking(move || diff(&root, &path, untracked)).await
+pub async fn git_head_file(root: String, path: String) -> Result<Option<String>, String> {
+    blocking(move || head_file(&root, &path)).await
 }
 
 #[tauri::command]
@@ -652,6 +665,8 @@ mod tests {
 
         std::fs::write(dir.join("a.txt"), "nuovo\n").unwrap();
         assert!(diff(&root, "a.txt", false).unwrap().contains("+nuovo"));
+        assert_eq!(head_file(&root, "a.txt").unwrap().as_deref(), Some("ciao\n"));
+        assert_eq!(head_file(&root, "b.txt").unwrap(), None);
 
         git(&root, &["mv", "a.txt", "c.txt"]).unwrap();
         commit(&root, &["c.txt".into(), "a.txt".into()], "rinomina").unwrap();
