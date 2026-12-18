@@ -70,6 +70,7 @@ pub fn run() {
             telegram::telegram_send_text,
             telegram::telegram_send_file,
             telegram::telegram_items,
+            telegram::telegram_ai_reply,
             terminal::term_spawn,
             terminal::term_write,
             terminal::term_resize,

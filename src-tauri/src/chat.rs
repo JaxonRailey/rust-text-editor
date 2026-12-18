@@ -16,15 +16,6 @@ pub struct Message {
     content: String,
 }
 
-impl Message {
-    pub fn new(role: &str, content: &str) -> Self {
-        Self {
-            role: role.into(),
-            content: content.into(),
-        }
-    }
-}
-
 #[derive(Serialize, Clone)]
 struct ChatEvent {
     id: u64,

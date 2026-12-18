@@ -37,7 +37,7 @@ Un messaggio senza \"/\" compare nel pannello Telegram dell'IDE.
 Foto e file vengono salvati nella cartella \"telegram\" del progetto (massimo 20 MB).
 
 Assistente
-/ai domanda
+/ai domanda (la conversazione compare nel pannello dell'assistente, che può modificare i file)
 /nuova azzera la conversazione.
 /stato mostra il progetto aperto.
 

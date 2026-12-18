@@ -73,7 +73,7 @@ Imposta Base URL, chiave API e modello nelle impostazioni (`Ctrl+,`).
 
 ## Sicurezza e privacy
 - La chiave API e il token Telegram sono salvati **in chiaro** in `%APPDATA%\dev.texteditor.app\config.json`.
-- Ogni domanda alla chat invia i file del progetto al provider scelto. Sono esclusi i file in `.gitignore`, i file con il punto e i nomi noti di chiavi e credenziali. Il file in primo piano viene inviato anche se è in `.gitignore`.
+- Ogni domanda alla chat invia al provider scelto `AGENTS.md` del progetto, se c'è, e i file che nomini nelle domande. I file con il punto e i nomi noti di chiavi e credenziali non vengono mai inviati.
 - La chat Telegram abbinata può eseguire **qualsiasi comando** sul PC con `/run`. Proteggi il token e l'account Telegram.
 
 ## Scorciatoie

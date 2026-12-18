@@ -260,5 +260,8 @@ export interface TelegramItem {
 export const telegramItems = () => invoke<TelegramItem[]>("telegram_items");
 export const telegramSendText = (text: string) => invoke<void>("telegram_send_text", { text });
 export const telegramSendFile = (path: string) => invoke<void>("telegram_send_file", { path });
+/** Gives Telegram the outcome of a "/ai" question the assistant panel took. */
+export const telegramAiReply = (id: number, text: string | null, error: string | null) =>
+  invoke<void>("telegram_ai_reply", { id, text, error });
 /** Tells the remote control which folder is open. */
 export const telegramSetRoot = (root: string | null) => invoke<void>("telegram_set_root", { root });

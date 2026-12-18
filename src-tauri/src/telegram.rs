@@ -1,8 +1,6 @@
 //! Remote control through a Telegram bot. It works while the app is open.
 //! One chat is accepted, paired with a one-time code shown in the app.
-use crate::chat::{self, Message};
 use crate::config::{self, Features};
-use crate::context;
 use crate::remote;
 use crate::share::{self, Item};
 use serde::Serialize;
@@ -19,7 +17,8 @@ const POLL_SECONDS: u64 = 30;
 /// Telegram accepts 4096 characters per message.
 const MESSAGE_LIMIT: usize = 4000;
 const MAX_MESSAGES: usize = 5;
-const HISTORY: usize = 20;
+/// How long a "/ai" waits for the assistant panel.
+const AI_WAIT: Duration = Duration::from_secs(900);
 /// Shared messages and files kept for the panel.
 const ITEMS: usize = 100;
 /// Uploads and downloads take longer than the other calls.
@@ -44,6 +43,17 @@ struct Inner {
     items: Vec<Item>,
     /// Id of the latest item.
     last_item: u64,
+    /// Id of the "/ai" request waiting for the assistant panel.
+    ai_id: u64,
+    /// The panel's answer to it, until the command takes it.
+    ai_reply: Option<Result<String, String>>,
+}
+
+/// A question from the phone, sent to the assistant panel.
+#[derive(Serialize, Clone)]
+struct AiRequest {
+    id: u64,
+    text: String,
 }
 
 #[derive(Default)]
@@ -139,6 +149,15 @@ impl Bot {
             }
         }
         Ok(content)
+    }
+
+    /// Sends one message and returns its id, to delete it later.
+    async fn send_one(&self, chat: i64, text: &str) -> Option<i64> {
+        let sent = self
+            .call("sendMessage", json!({ "chat_id": chat, "text": text }))
+            .await
+            .ok()?;
+        sent["message_id"].as_i64()
     }
 
     async fn send(&self, chat: i64, text: &str) {
@@ -247,46 +266,75 @@ fn root(app: &AppHandle) -> Option<String> {
     app.state::<TelegramState>().0.lock().unwrap().root.clone()
 }
 
-/// The text of the files of the folder, in the format the chat panel uses.
-fn folder_text(root: &str) -> String {
-    let files = context::files(root)
-        .into_iter()
-        .map(|(name, content)| format!("<file path=\"{name}\">\n{content}\n</file>"));
-    std::iter::once("File del progetto dell'utente, come contesto:".to_string())
-        .chain(files)
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-/// "/ai": the assistant answers with the project as context.
-async fn ask(app: &AppHandle, history: &mut Vec<Message>, text: &str) -> Result<String, String> {
+/// "/ai": the question goes to the assistant panel, which answers like for a typed
+/// question (project context, file edits). The chat sees a waiting notice meanwhile.
+async fn ask(app: &AppHandle, bot: &Bot, chat: i64, text: &str) -> Result<String, String> {
     if !config::features(app).ai {
         return Err("L'assistente AI è disattivato nelle impostazioni dell'IDE.".into());
     }
-    let config = config::load(app)?;
-    if config.model.is_empty() {
+    if config::load(app)?.model.is_empty() {
         return Err("Imposta il modello nelle impostazioni della chat dell'IDE.".into());
     }
-    let context = match root(app) {
-        Some(root) => Some(
-            tauri::async_runtime::spawn_blocking(move || folder_text(&root))
-                .await
-                .map_err(|e| e.to_string())?,
-        ),
-        None => None,
+    let id = {
+        let state = app.state::<TelegramState>();
+        let mut inner = state.0.lock().unwrap();
+        inner.ai_id += 1;
+        inner.ai_reply = None;
+        inner.ai_id
     };
-    history.push(Message::new("user", text));
-    let messages = chat::with_system(&config.system_prompt, context.as_deref(), history.clone());
-    let mut answer = String::new();
-    let result = chat::stream(config, messages, |delta| answer.push_str(&delta)).await;
-    if let Err(e) = result {
-        history.pop();
-        return Err(e);
+    let waiting = bot
+        .send_one(chat, "⏳ In attesa della risposta dell'assistente…")
+        .await;
+    let _ = app.emit("telegram-ai", AiRequest { id, text: text.to_string() });
+    let started = Instant::now();
+    let mut typed: Option<Instant> = None;
+    let result = loop {
+        {
+            let state = app.state::<TelegramState>();
+            let mut inner = state.0.lock().unwrap();
+            if let Some(reply) = inner.ai_reply.take() {
+                break reply;
+            }
+            if started.elapsed() > AI_WAIT {
+                // A late answer must not be taken for the next question.
+                inner.ai_id += 1;
+                drop(inner);
+                let _ = app.emit("telegram-ai-cancel", id);
+                break Err("L'assistente non ha risposto in tempo.".into());
+            }
+        }
+        // The "typing…" sign lasts 5 seconds.
+        if typed.is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
+            let _ = bot
+                .call("sendChatAction", json!({ "chat_id": chat, "action": "typing" }))
+                .await;
+            typed = Some(Instant::now());
+        }
+        sleep(Duration::from_millis(300)).await;
+    };
+    if let Some(message) = waiting {
+        let _ = bot
+            .call("deleteMessage", json!({ "chat_id": chat, "message_id": message }))
+            .await;
     }
-    history.push(Message::new("assistant", &answer));
-    let extra = history.len().saturating_sub(HISTORY);
-    history.drain(..extra);
-    Ok(answer)
+    result
+}
+
+/// The assistant panel gives the answer to a "/ai" of the phone.
+#[tauri::command]
+pub fn telegram_ai_reply(
+    state: State<'_, TelegramState>,
+    id: u64,
+    text: Option<String>,
+    error: Option<String>,
+) {
+    let mut inner = state.0.lock().unwrap();
+    if inner.ai_id == id {
+        inner.ai_reply = Some(match error {
+            Some(error) => Err(error),
+            None => Ok(text.unwrap_or_default()),
+        });
+    }
 }
 
 /// Adds a shared message or file to the list of the panel.
@@ -342,14 +390,14 @@ fn blocked(features: Features, command: &str) -> Option<&'static str> {
 }
 
 /// Answers one command of the paired chat.
-async fn handle(app: &AppHandle, history: &mut Vec<Message>, text: &str) -> String {
+async fn handle(app: &AppHandle, bot: &Bot, chat: i64, text: &str) -> String {
     let (command, rest) = remote::parse(text);
     match command.as_str() {
         "/ai" if rest.trim().is_empty() => "Uso: /ai domanda".into(),
-        "/ai" => ask(app, history, rest).await.unwrap_or_else(|e| e),
+        "/ai" => ask(app, bot, chat, rest).await.unwrap_or_else(|e| e),
         "/start" | "/aiuto" | "/help" => remote::HELP.into(),
         "/nuova" => {
-            history.clear();
+            let _ = app.emit("telegram-ai-new", ());
             "Nuova conversazione.".into()
         }
         _ => {
@@ -405,7 +453,6 @@ async fn run(app: AppHandle, bot: Bot, mut paired: Option<i64>) {
         }
         sleep(Duration::from_secs(5)).await;
     };
-    let mut history = Vec::new();
     let mut pairing: Option<Pairing> = None;
     loop {
         if paired.is_none() && pairing.as_ref().is_none_or(Pairing::expired) {
@@ -464,7 +511,7 @@ async fn run(app: AppHandle, bot: Bot, mut paired: Option<i64>) {
                     .await;
                 let reply = match (text, share::attachment(message)) {
                     (Some(text), _) if text.starts_with('/') => {
-                        Some(handle(&app, &mut history, text).await)
+                        Some(handle(&app, &bot, chat, text).await)
                     }
                     (Some(text), _) => {
                         add_item(&app, true, text.to_string(), None);

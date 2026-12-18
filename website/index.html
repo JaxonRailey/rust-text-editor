@@ -15,7 +15,7 @@
     <meta property="og:url" content="https://text-editor.loris-af4.workers.dev/">
     <meta property="og:title" content="L'editor di codice che parla italiano">
     <meta property="og:description" content="Gratis per Windows. Git, terminale e assistente AI con la tua chiave: propone le modifiche, salvi tu.">
-    <meta property="og:image" content="https://text-editor.loris-af4.workers.dev/img/anteprima-social.jpg?v=2">
+    <meta property="og:image" content="https://text-editor.loris-af4.workers.dev/img/anteprima-social.jpg?v=3">
     <meta property="og:image:type" content="image/jpeg">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
@@ -48,18 +48,18 @@
                 <a class="bottone" href="https://github.com/JaxonRailey/rust-text-editor/releases/latest">Scarica per Windows</a>
                 <a class="bottone secondario" href="https://github.com/JaxonRailey/rust-text-editor">Leggi il codice</a>
             </div>
-            <p class="nota">Gratuito, licenza MIT. Versione 0.1.0.</p>
+            <p class="nota">Gratuito, licenza MIT. Versione 0.2.0.</p>
             <img class="finestra" src="img/assistente.webp" width="2560" height="1520" alt="La finestra di Text Editor: file del progetto a sinistra, codice al centro, assistente a destra.">
         </section>
 
         <section id="assistente" class="capitolo largo">
             <div>
                 <h2>Lui propone.<br>Salvi tu.</h2>
-                <p class="guida">L'assistente legge il progetto, scrive le modifiche nei file e lì si ferma. Le rileggi, poi decidi.</p>
+                <p class="guida">L'assistente legge <code>AGENTS.md</code> e i file che nomini, scrive le modifiche nei file e lì si ferma. Le rileggi, poi decidi.</p>
                 <ul class="punti">
                     <li><strong>Non ti piace?</strong> <kbd>Ctrl+Z</kbd> annulla, in ogni file.</li>
                     <li><strong>Un blocco non combacia?</strong> Non viene modificato nessun file.</li>
-                    <li><strong>Cosa ha letto?</strong> Sotto ogni domanda ci sono numero di file e dimensione.</li>
+                    <li><strong>Cosa ha letto?</strong> Sotto ogni domanda ci sono i nomi dei file e la dimensione.</li>
                     <li><strong>Quale modello?</strong> Il tuo, da un provider compatibile con le API di OpenAI.</li>
                 </ul>
             </div>
@@ -76,14 +76,14 @@
             </div>
             <picture>
                 <source media="(max-width: 700px)" srcset="img/diff-stretto.webp" width="800" height="900">
-                <img class="scatto" src="img/diff.webp" width="2072" height="1000" loading="lazy" alt="Confronto di un file prima e dopo, con le righe aggiunte in verde e quelle tolte in rosso.">
+                <img class="scatto" src="img/diff.webp" width="2466" height="1200" loading="lazy" alt="Confronto di un file prima e dopo, con le righe aggiunte in verde e quelle tolte in rosso.">
             </picture>
         </section>
 
         <section id="telegram" class="capitolo largo">
             <div>
                 <h2>Sei fuori.<br>Il progetto no.</h2>
-                <p class="guida">Lascia il PC acceso con Text Editor aperto. Dal telefono scrivi al tuo bot Telegram: leggi e correggi i file, fai commit, chiedi all'assistente.</p>
+                <p class="guida">Lascia il PC acceso con Text Editor aperto. Dal telefono scrivi al tuo bot Telegram: leggi e correggi i file, fai commit, chiedi all'assistente. Testo e file passano anche tra telefono e PC.</p>
                 <p class="avviso">Con <code>/run</code> la chat abbinata esegue qualsiasi comando sul PC. Proteggi l'account Telegram e il token del bot.</p>
             </div>
             <ol class="chat" aria-label="Esempio di conversazione con il bot">
@@ -115,11 +115,12 @@
         <section class="resto largo">
             <h2>E le cose di tutti i giorni.</h2>
             <dl>
-                <div><dt>Terminale</dt><dd>PowerShell in una scheda, già nella cartella del progetto.</dd></div>
+                <div><dt>Terminale</dt><dd>PowerShell in una scheda, già nella cartella del progetto. Ne apri quanti ne servono.</dd></div>
                 <div><dt>File</dt><dd>Crei, rinomini, duplichi, trascini. Ciò che elimini va nel Cestino.</dd></div>
                 <div><dt>Formattazione</dt><dd><kbd>Shift+Alt+F</kbd> per JavaScript, TypeScript, CSS, HTML, PHP, Rust e altri.</dd></div>
                 <div><dt>Anteprima web</dt><dd>Un server locale ricarica la pagina quando qualcosa cambia.</dd></div>
                 <div><dt>Scrittura</dt><dd>Cursori multipli, blocchi richiudibili, suggerimenti.</dd></div>
+                <div><dt>Due file insieme</dt><dd>Vista divisa: due file affiancati, ognuno nel suo editor.</dd></div>
                 <div><dt>Interruttori</dt><dd>Git, terminale, AI e Telegram si spengono dalle impostazioni.</dd></div>
             </dl>
         </section>
@@ -158,7 +159,7 @@
             <div>
                 <article><h3>Windows ti avviserà</h3><p>L'installer non ha una firma Authenticode, quindi SmartScreen mostra un avviso alla prima installazione. Gli aggiornamenti invece sono firmati e verificati.</p></article>
                 <article><h3>Chiave e token sono in chiaro</h3><p>Stanno in <code>%APPDATA%\dev.texteditor.app\config.json</code>, senza cifratura. Chi legge quel file può usarli.</p></article>
-                <article><h3>L'assistente riceve il progetto</h3><p>Ogni domanda invia i file al provider. Sono esclusi quelli in <code>.gitignore</code>, quelli che iniziano con un punto e i nomi noti di chiavi e credenziali. Il file che hai davanti parte anche se è in <code>.gitignore</code>.</p></article>
+                <article><h3>L'assistente riceve solo ciò che nomini</h3><p>Ogni domanda invia al provider <code>AGENTS.md</code> del progetto, se c'è, e i file che scrivi nella domanda. I file che iniziano con un punto e i nomi noti di chiavi e credenziali non partono mai.</p></article>
                 <article><h3>Telegram può fare tutto</h3><p>Con <code>/run</code> la chat abbinata esegue qualsiasi comando sul tuo PC. Proteggi l'account e il token del bot.</p></article>
                 <article><h3>È la prima versione</h3><p>Assistente, Telegram e Git remoto sono provati solo con servizi simulati. Apre file UTF-8 fino a 5&nbsp;MB.</p></article>
                 <article><h3>Cosa non c'è</h3><p>Estensioni, palette dei comandi (<kbd>Ctrl+Shift+P</kbd>), apertura rapida (<kbd>Ctrl+P</kbd>), salto alla definizione (<kbd>F12</kbd>).</p></article>

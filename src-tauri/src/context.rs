@@ -37,15 +37,6 @@ fn excluded(name: &str) -> bool {
         || [".pem", ".key", ".pfx", ".p12"].iter().any(|e| name.ends_with(e))
 }
 
-/// Name and content of every file of the folder the chat may see.
-pub(crate) fn files(root: &str) -> Vec<(String, String)> {
-    collect(root, MAX_FILE_SIZE, MAX_TOTAL)
-        .files
-        .into_iter()
-        .map(|f| (f.relative, f.content))
-        .collect()
-}
-
 fn collect(root: &str, max_file: u64, max_total: usize) -> Context {
     let mut context = Context {
         files: Vec::new(),

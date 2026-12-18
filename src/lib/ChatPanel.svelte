@@ -6,6 +6,7 @@
     chatCancel,
     chatSend,
     folderContext,
+    telegramAiReply,
     type ChatMessage,
   } from "./api";
   import { buildContext } from "./chatContext";
@@ -58,6 +59,8 @@
   let results = $state<Record<number, { ok: boolean; text: string }>>({});
   let list: HTMLDivElement;
   let requestId = 0;
+  // Id of the Telegram "/ai" question being answered: its outcome goes back to the phone.
+  let remote: number | null = null;
   // Bumped when a code language finishes loading, to colour blocks already shown.
   let languagesLoaded = $state(0);
 
@@ -78,16 +81,36 @@
         const edited = payload.error ? null : target;
         finish();
         if (edited) await applyAnswer(edited, messages.length - 1);
+        report(payload.error);
       }
       await tick();
       list.scrollTop = list.scrollHeight;
+    });
+    // A "/ai" from the phone is a question typed in this panel.
+    const unlistenAsk = listen<{ id: number; text: string }>("telegram-ai", ({ payload }) => {
+      if (busy) {
+        void telegramAiReply(payload.id, null, "L'assistente sta già rispondendo nell'IDE: riprova tra poco.");
+      } else {
+        void send(payload.text, payload.id);
+      }
+    });
+    const unlistenNew = listen("telegram-ai-new", () => {
+      if (!busy) reset();
+    });
+    const unlistenCancel = listen<number>("telegram-ai-cancel", ({ payload }) => {
+      if (payload === remote) void stop();
     });
     const stopLanguages = onLanguageLoaded(() => languagesLoaded++);
     return () => {
       stopLanguages();
       // The panel goes away when AI support is turned off.
-      if (busy) void chatCancel();
-      void unlisten.then((stop) => stop());
+      if (busy) {
+        void chatCancel();
+        report("L'assistente è stato chiuso nell'IDE.");
+      }
+      for (const done of [unlisten, unlistenAsk, unlistenNew, unlistenCancel]) {
+        void done.then((stop) => stop());
+      }
     };
   });
 
@@ -119,31 +142,57 @@
     }
   }
 
+  /** Sends the outcome of a question from Telegram back to the phone. */
+  function report(failure: string | null) {
+    if (remote === null) return;
+    const id = remote;
+    remote = null;
+    if (failure) return void telegramAiReply(id, null, failure);
+    const last = messages.length - 1;
+    const answer = parseAnswer(messages[last]?.content ?? "").display.trim();
+    const text = [answer, results[last]?.text].filter(Boolean).join("\n\n");
+    void telegramAiReply(id, text, null);
+  }
+
+  function reset() {
+    messages = [];
+    sent = {};
+    results = {};
+    error = "";
+  }
+
   function finish() {
     busy = false;
     // Drop an answer that never started.
     if (messages.at(-1)?.role === "assistant" && !messages.at(-1)?.content) messages.pop();
   }
 
-  async function send() {
-    const text = input.trim();
+  /** Sends the typed question, or the one that came from Telegram (`via` is its id). */
+  async function send(question?: string, via?: number) {
+    const text = (question ?? input.trim()).trim();
     if (!text || busy) return;
     const history: ChatMessage[] = [...$state.snapshot(messages), { role: "user", content: text }];
     error = "";
     busy = true;
-    input = "";
+    // A question from the phone leaves what is being typed here alone.
+    if (via === undefined) input = "";
+    remote = via ?? null;
     target = null;
     // Fixed now: the user may switch tab while the answer arrives.
     const current = file;
     const folder = root;
     messages = [...history, { role: "assistant", content: "" }];
+    if (via !== undefined) sent[history.length - 1] = "Da Telegram";
     const id = (requestId = Date.now());
     try {
-      const context = await buildContext(current, docs, folder, folderContext);
+      const asked = history.filter((m) => m.role === "user").map((m) => m.content);
+      const context = await buildContext(current, docs, folder, folderContext, asked);
       // Stopped, or a new chat, while the folder was being read.
       if (id !== requestId || !busy) return;
       if (context) {
-        sent[history.length - 1] = context.summary;
+        sent[history.length - 1] = [via !== undefined ? "Da Telegram" : "", context.summary]
+          .filter(Boolean)
+          .join(" · ");
         const name = [...context.paths].find(([, path]) => path === current?.path)?.[0] ?? null;
         target = { paths: context.paths, current: name, root: folder };
       }
@@ -152,12 +201,14 @@
       if (id !== requestId) return;
       error = String(e);
       finish();
+      report(error);
     }
   }
 
   async function stop() {
     await chatCancel();
     finish();
+    report("Risposta interrotta nell'IDE.");
   }
 
   // A link click would replace the whole app page in the webview.
@@ -186,7 +237,7 @@
   function keydown(event: KeyboardEvent) {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      send();
+      void send();
     } else if (event.key === "Escape" && busy) {
       event.preventDefault();
       void stop();
@@ -219,7 +270,7 @@
         class="icon-btn"
         title="Nuova chat"
         disabled={busy}
-        onclick={() => ((messages = []), (sent = {}), (results = {}), (error = ""))}
+        onclick={reset}
         ><Icon name="plus" size={15} /></button
       >
       <button class="icon-btn" title="Impostazioni dell'assistente (Ctrl+,)" onclick={onsettings}>
@@ -253,7 +304,7 @@
       {/if}
     {:else}
       <p class="hint">
-        Chiedi una spiegazione o una modifica. L'assistente riceve il progetto e può modificarne i file.
+        Chiedi una spiegazione o una modifica. L'assistente legge AGENTS.md e i file che nomini, e può modificare i file del progetto.
       </p>
       {#if config && !config.model}
         <button class="btn" onclick={onsettings}>Configura il provider</button>
@@ -288,7 +339,7 @@
       {#if busy}
         <button class="send stop" title="Ferma (Esc)" onclick={stop}><Icon name="stop" size={12} stroke={2.4} /></button>
       {:else}
-        <button class="send" title="Invia (Invio)" onclick={send} disabled={!input.trim()}>
+        <button class="send" title="Invia (Invio)" onclick={() => send()} disabled={!input.trim()}>
           <Icon name="send" size={15} stroke={2.2} />
         </button>
       {/if}
