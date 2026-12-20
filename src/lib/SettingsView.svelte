@@ -1,29 +1,41 @@
 <script lang="ts">
-  import { listModels, openConfig, saveConfig, telegramSync, type Config, type TelegramStatus } from "./api";
+  import {
+    listModels,
+    openConfig,
+    saveConfig,
+    telegramSync,
+    type Config,
+    type ProviderInput,
+    type TelegramStatus,
+  } from "./api";
   import Dropdown from "./Dropdown.svelte";
   import Icon from "./Icon.svelte";
   import TelegramPanel from "./TelegramPanel.svelte";
+  import Toggle from "./Toggle.svelte";
   import {
     catalog,
     clampFontSize,
     loadProvider,
     loadSettings,
+    modelRef,
     prefs,
     provider,
     savePrefs,
     settingsFile,
+    settingsUi,
+    splitRef,
+    type SettingsTab,
   } from "./settings.svelte";
 
   let { onopen, telegram }: { onopen: (path: string) => void; telegram: TelegramStatus } = $props();
 
-  const tabs = [
+  const tabs: { id: SettingsTab; title: string; icon: "sliders" | "layers" | "pencil" | "sparkle" | "telegram" }[] = [
     { id: "general", title: "Generali", icon: "sliders" },
     { id: "features", title: "Funzionalità", icon: "layers" },
     { id: "instructions", title: "Istruzioni", icon: "pencil" },
-    { id: "parameters", title: "Parametri", icon: "sparkle" },
+    { id: "providers", title: "Provider", icon: "sparkle" },
     { id: "telegram", title: "Telegram", icon: "telegram" },
-  ] as const;
-  let tab = $state<(typeof tabs)[number]["id"]>("general");
+  ];
 
   const features = [
     ["git", "Supporto Git", "Pannello Git, grafo, ramo nella barra di stato e clonazione."],
@@ -31,7 +43,7 @@
     ["ai", "Supporto AI", "Pannello dell'assistente."],
     ["terminal", "Supporto terminale", "Nuovi terminali. Quelli già aperti restano."],
     ["chatAtStartup", "Assistente aperto all'avvio", "Mostra il pannello AI quando apri l'IDE."],
-    ["restoreFolder", "Riapri l'ultima cartella", "All'avvio apre la cartella dell'ultima volta."],
+    ["restoreFolder", "Riapri cartella e file", "All'avvio apre la cartella e i file aperti l'ultima volta (senza le modifiche non salvate)."],
     ["checkUpdates", "Cerca aggiornamenti all'avvio", "Contatta GitHub e propone la nuova versione firmata."],
   ] as const;
 
@@ -52,17 +64,35 @@
     await telegramSync(true).catch((e) => (failure = String(e)));
   }
 
-  let form = $state({ base_url: "", model: "", api_key: "", system_prompt: "" });
-  let models = $state<string[]>([]);
-  let fetching = $state(false);
+  /** A provider being edited. `removeKey` clears the stored key at the next save. */
+  interface ProviderForm {
+    id: string;
+    name: string;
+    base_url: string;
+    api_key: string;
+    has_key: boolean;
+    removeKey: boolean;
+    models: string[];
+    newModel: string;
+    fetching: boolean;
+  }
+
+  let form = $state({ model: "", system_prompt: "" });
+  let providers = $state<ProviderForm[]>([]);
   let message = $state("");
   let error = $state("");
   let filled = false;
 
   function fill(config: Config) {
-    const { base_url, model, system_prompt } = config;
-    form = { base_url, model, api_key: "", system_prompt };
-    models = config.models ?? [];
+    form = { model: config.model, system_prompt: config.system_prompt };
+    providers = config.providers.map((p) => ({
+      ...p,
+      models: [...p.models],
+      api_key: "",
+      removeKey: false,
+      newModel: "",
+      fetching: false,
+    }));
   }
 
   // Filled once: later changes must not overwrite what the user is typing.
@@ -73,6 +103,53 @@
     }
   });
 
+  /** Every model of the providers in the form, for the default one. */
+  const options = $derived(providers.flatMap((p) => p.models.map((m) => modelRef(p.id, m))));
+  const nameOf = (ref: string) => providers.find((p) => p.id === splitRef(ref)?.provider)?.name ?? "";
+
+  function addProvider() {
+    providers.push({
+      id: `p${Math.random().toString(36).slice(2, 8)}`,
+      name: "",
+      base_url: "https://api.openai.com/v1",
+      api_key: "",
+      has_key: false,
+      removeKey: false,
+      models: [],
+      newModel: "",
+      fetching: false,
+    });
+  }
+
+  function removeProvider(index: number) {
+    const [gone] = providers.splice(index, 1);
+    if (splitRef(form.model)?.provider === gone.id) form.model = "";
+  }
+
+  function addModel(p: ProviderForm) {
+    const name = p.newModel.trim();
+    if (name && !p.models.includes(name)) p.models.push(name);
+    p.newModel = "";
+  }
+
+  function removeModel(p: ProviderForm, name: string) {
+    p.models = p.models.filter((m) => m !== name);
+    if (form.model === modelRef(p.id, name)) form.model = "";
+  }
+
+  async function fetchModels(p: ProviderForm) {
+    p.fetching = true;
+    error = message = "";
+    try {
+      p.models = await listModels(p.id, p.base_url, p.api_key || null);
+      message = `${p.name || "Provider"}: ${p.models.length} modelli trovati. Premi Salva per tenerli.`;
+    } catch (e) {
+      error = `${p.name || p.base_url}: ${e}`;
+    } finally {
+      p.fetching = false;
+    }
+  }
+
   function fontSize(name: "fontSize" | "terminalFontSize", event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     if (input.value) prefs[name] = clampFontSize(Number(input.value));
@@ -80,37 +157,31 @@
     void savePrefs();
   }
 
-  async function fetchModels() {
-    fetching = true;
-    error = message = "";
-    try {
-      models = await listModels(form.base_url, form.api_key || null);
-      message = `${models.length} modelli trovati. Premi Salva per tenerli.`;
-    } catch (e) {
-      error = String(e);
-    } finally {
-      fetching = false;
-    }
-  }
+  /** The saved providers as inputs: keys stay as they are. */
+  const kept = (config: Config): ProviderInput[] =>
+    config.providers.map((p) => ({ ...p, api_key: null }));
 
-  async function store(key: string | null) {
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
     error = message = "";
     const saved = provider.config;
     if (!saved) return;
-    if (!form.model.trim()) {
+    if (providers.some((p) => p.models.length) && !options.includes(form.model)) {
       error = "Scegli il modello predefinito.";
       return;
     }
+    // An empty key field keeps the stored key.
+    const inputs: ProviderInput[] = providers.map((p) => ({
+      id: p.id,
+      name: p.name,
+      base_url: p.base_url,
+      models: $state.snapshot(p.models),
+      api_key: p.removeKey ? "" : p.api_key || null,
+    }));
     try {
-      provider.config = await saveConfig(
-        form.base_url,
-        form.model,
-        $state.snapshot(models),
-        key,
-        saved.system_prompt,
-      );
-      // A new key may give a different list.
-      catalog.list = [];
+      provider.config = await saveConfig(inputs, form.model, saved.system_prompt);
+      // New keys or models may change what the chat offers.
+      catalog.lists = {};
       const prompt = form.system_prompt;
       fill(provider.config);
       form.system_prompt = prompt;
@@ -126,23 +197,20 @@
     const saved = provider.config;
     if (!saved) return;
     try {
-      provider.config = await saveConfig(
-        saved.base_url,
-        saved.model,
-        saved.models,
-        null,
-        form.system_prompt,
-      );
+      provider.config = await saveConfig(kept(saved), saved.model, form.system_prompt);
+      // An empty text goes back to the default one.
+      form.system_prompt = provider.config.system_prompt;
       message = "Salvato.";
     } catch (e) {
       error = String(e);
     }
   }
 
-  function save(event: SubmitEvent) {
-    event.preventDefault();
-    // An empty key field keeps the stored key.
-    void store(form.api_key || null);
+  function restorePrompt() {
+    if (!provider.config) return;
+    form.system_prompt = provider.config.default_system_prompt;
+    error = "";
+    message = "Ripristinato. Premi Salva per tenerlo.";
   }
 </script>
 
@@ -168,8 +236,8 @@
         <button
           type="button"
           role="tab"
-          aria-selected={tab === item.id}
-          onclick={() => ((tab = item.id), (error = message = ""))}
+          aria-selected={settingsUi.tab === item.id}
+          onclick={() => ((settingsUi.tab = item.id), (error = message = ""))}
         >
           <Icon name={item.icon} size={18} />
           {item.title}
@@ -181,7 +249,7 @@
     {#if settingsFile.error}<p class="error">{settingsFile.error}</p>{/if}
     {#if provider.error}<p class="error">{provider.error}</p>{/if}
 
-    {#if tab === "general"}
+    {#if settingsUi.tab === "general"}
       <h2>Editor</h2>
       <label class="row">
         <span>Dimensione del carattere</span>
@@ -196,17 +264,11 @@
       </label>
       <label class="row">
         <span>A capo automatico</span>
-        <input
-          type="checkbox"
-          bind:checked={prefs.wordWrap}
-          disabled={!!settingsFile.error}
-          onchange={savePrefs}
-        />
+        <Toggle bind:checked={prefs.wordWrap} disabled={!!settingsFile.error} onchange={savePrefs} />
       </label>
       <label class="row">
         <span>Mostra spazi e tabulazioni</span>
-        <input
-          type="checkbox"
+        <Toggle
           bind:checked={prefs.showWhitespace}
           disabled={!!settingsFile.error}
           onchange={savePrefs}
@@ -233,20 +295,19 @@
           <Icon name="file" size={13} /> Apri settings.json
         </button>
       {/if}
-    {:else if tab === "features"}
+    {:else if settingsUi.tab === "features"}
       <h2>Funzionalità</h2>
       {#each features as [name, title, description] (name)}
         <label class="row">
           <span>{title}<small class="muted">{description}</small></span>
-          <input
-            type="checkbox"
+          <Toggle
             bind:checked={prefs[name]}
             disabled={!!settingsFile.error || (name === "chatAtStartup" && !prefs.ai)}
             onchange={savePrefs}
           />
         </label>
       {/each}
-    {:else if tab === "instructions"}
+    {:else if settingsUi.tab === "instructions"}
       <h2>Istruzioni per l'assistente</h2>
       <form onsubmit={savePrompt}>
         <label>
@@ -254,56 +315,145 @@
           <textarea
             rows="12"
             bind:value={form.system_prompt}
-            placeholder="Istruzioni inviate con ogni domanda (facoltative)"
+            placeholder="Istruzioni inviate con ogni domanda"
           ></textarea>
         </label>
+        <p class="muted">Se lasci il campo vuoto o lo ripristini, vale il testo predefinito.</p>
         {#if error}<p class="error">{error}</p>{/if}
         {#if message}<p class="muted">{message}</p>{/if}
         <span class="actions end">
+          <button
+            class="btn"
+            type="button"
+            disabled={form.system_prompt.trim() === provider.config?.default_system_prompt}
+            onclick={restorePrompt}
+          >
+            Ripristina predefinito
+          </button>
           <button class="btn primary" type="submit">Salva</button>
         </span>
       </form>
-    {:else if tab === "parameters"}
-      <h2>Provider compatibile OpenAI</h2>
+    {:else if settingsUi.tab === "providers"}
+      <h2>Provider compatibili OpenAI</h2>
+      <p class="muted">
+        Ogni provider ha il suo indirizzo, la sua chiave e i suoi modelli. La chat li mostra tutti,
+        raggruppati per provider.
+      </p>
       <form onsubmit={save}>
-        <label>Base URL <input bind:value={form.base_url} required spellcheck="false" /></label>
-        <label>
-          Chiave API
-          <input
-            type="password"
-            autocomplete="off"
-            bind:value={form.api_key}
-            placeholder={provider.config?.has_key ? "salvata (vuoto = invariata)" : "nessuna"}
-          />
-        </label>
+        {#each providers as p, i (p.id)}
+          <section class="card" aria-label="Provider {p.name || p.base_url}">
+            <div class="card-head">
+              <input
+                class="provider-name"
+                bind:value={p.name}
+                spellcheck="false"
+                aria-label="Nome del provider"
+                placeholder="Nome (es. OpenAI)"
+              />
+              <button
+                class="icon-btn"
+                type="button"
+                title="Rimuovi il provider"
+                onclick={() => removeProvider(i)}
+              >
+                <Icon name="trash" size={14} />
+              </button>
+            </div>
+            <label>Base URL <input bind:value={p.base_url} required spellcheck="false" /></label>
+            <label>
+              Chiave API
+              <input
+                type="password"
+                autocomplete="off"
+                bind:value={p.api_key}
+                disabled={p.removeKey}
+                placeholder={p.removeKey
+                  ? "sarà rimossa al salvataggio"
+                  : p.has_key
+                    ? "salvata (vuoto = invariata)"
+                    : "nessuna"}
+              />
+            </label>
+            {#if p.has_key}
+              <button class="btn ghost start" type="button" onclick={() => (p.removeKey = !p.removeKey)}>
+                <Icon name="trash" size={13} />
+                {p.removeKey ? "Mantieni la chiave" : "Rimuovi chiave"}
+              </button>
+            {/if}
+            <div class="field">
+              Modelli
+              {#if p.models.length}
+                <div class="chips">
+                  {#each p.models as name (name)}
+                    <span class="chip">
+                      <span class="chip-name" title={name}>{name}</span>
+                      <button
+                        type="button"
+                        aria-label="Rimuovi {name}"
+                        title="Rimuovi dall'elenco"
+                        onclick={() => removeModel(p, name)}
+                      >
+                        <Icon name="close" size={11} stroke={2} />
+                      </button>
+                    </span>
+                  {/each}
+                </div>
+              {:else}
+                <small class="muted">Nessun modello. Scaricali o scrivi un nome.</small>
+              {/if}
+              <div class="models">
+                <input
+                  bind:value={p.newModel}
+                  spellcheck="false"
+                  aria-label="Nuovo modello"
+                  placeholder="Aggiungi un modello e premi Invio"
+                  onkeydown={(event) => {
+                    if (event.key !== "Enter") return;
+                    event.preventDefault();
+                    addModel(p);
+                  }}
+                />
+                <button
+                  class="btn"
+                  type="button"
+                  disabled={!p.newModel.trim()}
+                  onclick={() => addModel(p)}
+                >
+                  <Icon name="plus" size={13} /> Aggiungi
+                </button>
+                <button
+                  class="btn"
+                  type="button"
+                  disabled={p.fetching || !p.base_url.trim()}
+                  onclick={() => fetchModels(p)}
+                >
+                  <Icon name="refresh" size={13} />
+                  {p.fetching ? "Lettura…" : "Scarica modelli"}
+                </button>
+              </div>
+            </div>
+          </section>
+        {:else}
+          <p class="muted">Nessun provider: aggiungine uno per usare l'assistente.</p>
+        {/each}
+        <button class="btn start" type="button" onclick={addProvider}>
+          <Icon name="plus" size={13} /> Aggiungi provider
+        </button>
         <div class="field">
           Modello predefinito
-          <div class="models">
-            <Dropdown
-              label="Modello predefinito"
-              value={form.model}
-              options={models}
-              onchange={(model) => (form.model = model)}
-            />
-            <button
-              class="btn"
-              type="button"
-              disabled={fetching || !form.base_url.trim()}
-              onclick={fetchModels}
-            >
-              <Icon name="refresh" size={13} />
-              {fetching ? "Lettura…" : "Scarica modelli"}
-            </button>
-          </div>
+          <Dropdown
+            label="Modello predefinito"
+            value={form.model}
+            {options}
+            group={nameOf}
+            display={(ref) => `${splitRef(ref)?.model ?? ref} · ${nameOf(ref) || "?"}`}
+            itemName={(ref) => splitRef(ref)?.model ?? ref}
+            onchange={(model) => (form.model = model)}
+          />
         </div>
         {#if error}<p class="error">{error}</p>{/if}
         {#if message}<p class="muted">{message}</p>{/if}
         <span class="actions end">
-          {#if provider.config?.has_key}
-            <button class="btn ghost" type="button" onclick={() => store("")}>
-              <Icon name="trash" size={13} /> Rimuovi chiave
-            </button>
-          {/if}
           <button class="btn primary" type="submit">Salva</button>
         </span>
       </form>
@@ -423,10 +573,71 @@
   }
   .models {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
   }
-  .models :global(.dropdown) {
+  .models input {
+    flex: 1 1 180px;
+    min-width: 0;
+  }
+  .models .btn {
+    white-space: nowrap;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius-xl);
+    background: var(--bg-2);
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .provider-name {
     flex: 1;
+    min-width: 0;
+    font-weight: 600;
+  }
+  .start {
+    align-self: flex-start;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 2px 4px 2px 9px;
+    border: 1px solid var(--line-2);
+    border-radius: 12px;
+    background: var(--bg-3);
+    color: var(--text);
+    font-size: 12px;
+  }
+  .chip-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chip button {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    color: var(--muted);
+  }
+  .chip button:hover {
+    background: var(--bg-5);
+    color: var(--text);
   }
   textarea {
     resize: vertical;

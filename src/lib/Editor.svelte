@@ -8,13 +8,15 @@
     mtime: number;
     /** Markdown shown formatted instead of as text. */
     preview?: boolean;
+    /** The live picture of an SVG is closed. */
+    svgHidden?: boolean;
   }
 </script>
 
 <script lang="ts">
   import { onMount } from "svelte";
   import { isolateHistory } from "@codemirror/commands";
-  import { Compartment, EditorState, Transaction } from "@codemirror/state";
+  import { Annotation, Compartment, EditorState, Transaction } from "@codemirror/state";
   import { EditorView, highlightWhitespace, type Command } from "@codemirror/view";
   import { editorSetup } from "./editorKeys";
   import { formatText } from "./format";
@@ -38,6 +40,13 @@
   // Alt+Z changes the wrapping until the setting changes again.
   let wrap = prefs.wordWrap;
   let dots = prefs.showWhitespace;
+  /** Marks a change that only copies text the Doc already has: it is not written back. */
+  const synced = Annotation.define<boolean>();
+  /**
+   * The text in the view, whenever it matches its Doc. When the Doc holds this same
+   * string, the view needs no change: the comparison costs nothing for the same string.
+   */
+  let written = "";
 
   const wrapExtension = () => (wrap ? EditorView.lineWrapping : []);
   const whitespaceExtension = () => (dots ? highlightWhitespace() : []);
@@ -93,7 +102,11 @@
       return;
     }
     if (!view) return;
-    view.dispatch({ changes: difference(view.state.doc.toString(), target.content) });
+    view.dispatch({
+      changes: difference(view.state.doc.toString(), target.content),
+      annotations: synced.of(true),
+    });
+    written = target.content;
   }
 
   // Replacing only the changed part keeps cursor, scroll position and folded blocks.
@@ -169,7 +182,11 @@
         editorTheme,
         language.of([]),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) target.content = update.state.doc.toString();
+          if (!update.docChanged) return;
+          // A copy of the Doc's own text: writing it back would only start another round.
+          if (update.transactions.some((tr) => tr.annotation(synced))) return;
+          written = update.state.doc.toString();
+          target.content = written;
         }),
       ],
     });
@@ -215,6 +232,7 @@
       }).state;
     }
     view.setState(state ?? createState(target));
+    written = target.content;
     // A cached state may predate the last Alt+Z or settings change.
     view.dispatch({ effects: settings() });
     loadLanguage(current);
@@ -236,13 +254,15 @@
   // The text may change from outside, for example in the other pane of a split view.
   $effect(() => {
     const text = doc.content;
-    if (!view || doc.path !== current) return;
+    // The text this editor has just written: the same string, compared at no cost.
+    if (!view || doc.path !== current || text === written) return;
     const now = view.state.doc.toString();
     if (now === text) return;
     view.dispatch({
       changes: difference(now, text),
-      annotations: Transaction.addToHistory.of(false),
+      annotations: [Transaction.addToHistory.of(false), synced.of(true)],
     });
+    written = text;
   });
 
   $effect(() => {

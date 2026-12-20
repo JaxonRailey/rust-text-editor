@@ -44,6 +44,8 @@ Assistente
 Racchiudi tra virgolette i percorsi con spazi.";
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+/// After this wait the bot answers anyway: a large folder, or a question from Windows.
+const DELETE_WAIT: Duration = Duration::from_secs(20);
 /// Output kept from each stream of a command: the end matters most.
 const MAX_OUTPUT: usize = 16 * 1024;
 
@@ -336,7 +338,8 @@ fn commit(root: &str, message: &str) -> Result<String, String> {
     if paths.is_empty() {
         return Err("Nessuna modifica da salvare.".into());
     }
-    git::commit(&status.root, &paths, message)?;
+    git::stage_paths(&status.root, &paths)?;
+    git::commit(&status.root, message)?;
     Ok(format!("Commit creato con {} file.", status.changes.len()))
 }
 
@@ -439,8 +442,23 @@ pub fn execute(root: Option<&str>, command: &str, rest: &str) -> Result<Reply, S
         }
         "/elimina" => {
             let path = item(root, single(rest))?;
-            files::delete_path(string(&path))?;
-            done(format!("{} è nel Cestino.", shown(root, &string(&path))))
+            let name = shown(root, &string(&path));
+            // What cannot go to the Recycle Bin makes Windows ask on the PC. The bot must
+            // not wait for an answer that may never come: the question stays on screen.
+            let (send, receive) = mpsc::channel();
+            let target = string(&path);
+            std::thread::spawn(move || {
+                let _ = send.send(files::delete_path(target));
+            });
+            match receive.recv_timeout(DELETE_WAIT) {
+                Ok(result) => {
+                    result?;
+                    done(format!("{name} è nel Cestino."))
+                }
+                Err(_) => done(format!(
+                    "{name}: l'eliminazione è ancora in corso, oppure Windows chiede conferma sul PC."
+                )),
+            }
         }
         "/cerca" => read(find(root, rest.trim())?),
         "/git" => read(git_summary(root)?),

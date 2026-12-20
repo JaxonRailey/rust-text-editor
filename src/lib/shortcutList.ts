@@ -84,7 +84,7 @@ export const shortcutGroups: [string, [string, string][]][] = [
     "Codice",
     [
       ["Formatta il file", "Shift+Alt+F"],
-      ["Markdown: editor / anteprima", "Ctrl+Shift+V"],
+      ["Markdown e SVG: anteprima", "Ctrl+Shift+V"],
       ["Commenta riga", "Ctrl+/"],
       ["Commento a blocco", "Shift+Alt+A"],
       ["Commenta / decommenta", "Ctrl+K Ctrl+C · Ctrl+K Ctrl+U"],

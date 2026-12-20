@@ -36,13 +36,25 @@
 
   const graph = $derived(layout(commits));
 
+  /** Why the last reading failed; it goes away at the next good one. */
+  let loadError = $state("");
+  const shownError = $derived(error || loadError);
+  let reading = 0;
+
   async function refresh() {
+    const mine = ++reading;
     try {
       const status = await gitStatus(root);
-      repo = status?.root ?? null;
-      commits = repo ? await gitLog(repo) : [];
+      const found = status?.root ?? null;
+      const list = found ? await gitLog(found) : [];
+      // An older reading that ends late must not replace a newer one.
+      if (mine !== reading) return;
+      repo = found;
+      commits = list;
+      loadError = "";
     } catch (e) {
-      error = String(e);
+      if (mine !== reading) return;
+      loadError = String(e);
     }
     loaded = true;
   }
@@ -150,7 +162,7 @@
       <BranchName onsubmit={create} oncancel={() => (from = null)} />
     </div>
   {/if}
-  {#if error}<div class="error message">{error}</div>{/if}
+  {#if shownError}<div class="error message">{shownError}</div>{/if}
 
   <div class="rows">
     {#each commits as commit, i (commit.hash)}
@@ -196,7 +208,7 @@
         <code class="hash">{commit.hash.slice(0, 7)}</code>
       </div>
     {:else}
-      {#if loaded && !error}
+      {#if loaded && !shownError}
         <p class="message muted">
           {repo ? "Ancora nessun commit." : "La cartella non è un repository Git."}
         </p>

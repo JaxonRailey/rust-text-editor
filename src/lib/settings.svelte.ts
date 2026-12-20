@@ -2,6 +2,11 @@
 // Editor preferences live in `settings.json`; the provider and its key in `config.json`.
 import { getConfig, listModels, readFile, settingsPath, telegramSync, writeFile, type Config } from "./api";
 
+export type SettingsTab = "general" | "features" | "instructions" | "providers" | "telegram";
+
+/** The section of the settings in front; the chat panel opens it on the providers. */
+export const settingsUi = $state<{ tab: SettingsTab }>({ tab: "general" });
+
 export const prefs = $state({
   fontSize: 14,
   wordWrap: false,
@@ -23,23 +28,50 @@ export const provider = $state<{ config: Config | null; error: string }>({
   error: "",
 });
 
-/** Models offered by the provider, read once for each address. */
-export const catalog = $state({ base: "", list: [] as string[], loading: false, error: "" });
+/** Models read from a provider whose own list is empty, by provider id. */
+export const catalog = $state({ lists: {} as Record<string, string[]>, loading: false, error: "" });
 
+/** A model is written `provider id::model name`; a model name may hold ":" and "/". */
+export const modelRef = (providerId: string, model: string) => `${providerId}::${model}`;
+
+export function splitRef(ref: string) {
+  const at = ref.indexOf("::");
+  return at < 0 ? null : { provider: ref.slice(0, at), model: ref.slice(at + 2) };
+}
+
+/** Every model of every provider, in the order of the providers. */
+export function modelOptions(config: Config | null) {
+  return (config?.providers ?? []).flatMap((p) =>
+    (p.models.length ? p.models : (catalog.lists[p.id] ?? [])).map((m) => modelRef(p.id, m)),
+  );
+}
+
+/** The name of the provider of a model reference. */
+export function providerName(config: Config | null, ref: string) {
+  const id = splitRef(ref)?.provider;
+  return config?.providers.find((p) => p.id === id)?.name ?? "";
+}
+
+/** Reads the models of the providers that have none stored, all at once. */
 export async function loadModels() {
-  const base = provider.config?.base_url;
-  if (!base || catalog.loading || (catalog.base === base && catalog.list.length)) return;
+  const config = provider.config;
+  if (!config || catalog.loading) return;
+  const missing = config.providers.filter((p) => !p.models.length && !catalog.lists[p.id]);
+  if (!missing.length) return;
   catalog.loading = true;
   catalog.error = "";
-  try {
-    catalog.list = await listModels(base, null);
-    catalog.base = base;
-  } catch (e) {
-    catalog.list = [];
-    catalog.error = String(e);
-  } finally {
-    catalog.loading = false;
-  }
+  const failures: string[] = [];
+  await Promise.all(
+    missing.map(async (p) => {
+      try {
+        catalog.lists[p.id] = await listModels(p.id, p.base_url, null);
+      } catch (e) {
+        failures.push(`${p.name}: ${e}`);
+      }
+    }),
+  );
+  catalog.error = failures.join("\n");
+  catalog.loading = false;
 }
 
 // Name of each preference in the file.

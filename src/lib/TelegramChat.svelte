@@ -1,6 +1,7 @@
 <script lang="ts">
   import { listen } from "@tauri-apps/api/event";
-  import { ask, open } from "@tauri-apps/plugin-dialog";
+  import { open } from "@tauri-apps/plugin-dialog";
+  import { ask } from "./dialogs.svelte";
   import { onMount, tick } from "svelte";
   import {
     baseName,
@@ -68,7 +69,7 @@
   async function removeBot() {
     const question =
       "Rimuovere il bot? Si cancellano il token e l'abbinamento con la chat. Per tornare serviranno il token e un nuovo abbinamento.";
-    if (await ask(question, { kind: "warning" })) void run(telegramDisconnect);
+    if (await ask(question, { title: "Rimuovere il bot", kind: "warning", okLabel: "Rimuovi", danger: true })) void run(telegramDisconnect);
   }
 
   function sendText() {

@@ -9,9 +9,12 @@ use std::sync::{Arc, Mutex};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
+/// Input of one shell. It has its own lock: a slow write must not stop the other terminals.
+type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+
 struct Session {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Writer,
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
@@ -71,7 +74,7 @@ fn spawn(
         .sessions
         .lock()
         .unwrap()
-        .insert(id, Session { master: pair.master, writer, killer });
+        .insert(id, Session { master: pair.master, writer: Arc::new(Mutex::new(writer)), killer });
 
     // ConPTY ends the output only when the pseudo console closes:
     // when the shell exits, its session is dropped, and the reader below stops.
@@ -113,10 +116,14 @@ pub fn term_write(state: tauri::State<'_, TerminalState>, id: u32, data: String)
 }
 
 fn write(state: &TerminalState, id: u32, data: &str) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().unwrap();
-    let session = sessions.get_mut(&id).ok_or("terminale chiuso")?;
-    session.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
-    session.writer.flush().map_err(|e| e.to_string())
+    // The list is locked only to find the shell, not during the write.
+    let writer = {
+        let sessions = state.sessions.lock().unwrap();
+        Arc::clone(&sessions.get(&id).ok_or("terminale chiuso")?.writer)
+    };
+    let mut writer = writer.lock().unwrap();
+    writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())
 }
 
 #[tauri::command]

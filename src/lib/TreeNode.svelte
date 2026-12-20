@@ -12,6 +12,7 @@
     active,
     version,
     tree,
+    markOf,
     onopen,
   }: {
     entry: Entry;
@@ -19,9 +20,12 @@
     active: string | null;
     version: number;
     tree: Tree;
-    onopen: (path: string) => void;
+    /** Git colour of a path: modified, added, renamed or deleted. */
+    markOf: (path: string) => string | null;
+    onopen: (path: string, focus?: boolean) => void;
   } = $props();
 
+  const mark = $derived(markOf(entry.path));
   const expanded = $derived(tree.expanded.has(entry.path));
   let children = $state<Entry[]>([]);
   let error = $state("");
@@ -47,7 +51,8 @@
   });
 
   function click() {
-    if (!entry.is_dir) onopen(entry.path);
+    // The row keeps the focus, so Delete and F2 still reach it.
+    if (!entry.is_dir) onopen(entry.path, false);
     else if (expanded) tree.expanded.delete(entry.path);
     else tree.expanded.add(entry.path);
   }
@@ -60,6 +65,10 @@
 <button
   class="row"
   class:active={active === entry.path}
+  class:modified={mark === "modified"}
+  class:added={mark === "added"}
+  class:renamed={mark === "renamed"}
+  class:deleted={mark === "deleted"}
   class:drop={entry.is_dir && tree.dropDir === entry.path}
   data-path={entry.path}
   data-dir={entry.is_dir}
@@ -85,7 +94,7 @@
     <NameInput {tree} depth={depth + 1} folder={tree.editing.folder} />
   {/if}
   {#each children as child (child.path)}
-    <TreeNode entry={child} depth={depth + 1} {active} {version} {tree} {onopen} />
+    <TreeNode entry={child} depth={depth + 1} {active} {version} {tree} {markOf} {onopen} />
   {/each}
 {/if}
 
@@ -121,6 +130,26 @@
     background-color: var(--accent-soft);
     outline: 1px solid var(--accent-line);
     outline-offset: -1px;
+  }
+  .row.modified,
+  .row.modified:hover,
+  .row.modified.active {
+    color: var(--yellow);
+  }
+  .row.added,
+  .row.added:hover,
+  .row.added.active {
+    color: var(--green);
+  }
+  .row.renamed,
+  .row.renamed:hover,
+  .row.renamed.active {
+    color: var(--cyan);
+  }
+  .row.deleted,
+  .row.deleted:hover,
+  .row.deleted.active {
+    color: var(--red);
   }
   .chevron {
     display: grid;

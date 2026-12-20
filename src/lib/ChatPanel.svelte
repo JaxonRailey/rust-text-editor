@@ -5,7 +5,8 @@
     baseName,
     chatCancel,
     chatSend,
-    folderContext,
+    folderFiles,
+    readContext,
     telegramAiReply,
     type ChatMessage,
   } from "./api";
@@ -14,7 +15,14 @@
   import Dropdown from "./Dropdown.svelte";
   import Icon from "./Icon.svelte";
   import { onLanguageLoaded, renderMarkdown } from "./markdown";
-  import { catalog, loadModels, provider } from "./settings.svelte";
+  import {
+    catalog,
+    loadModels,
+    modelOptions,
+    provider,
+    providerName,
+    splitRef,
+  } from "./settings.svelte";
 
   /** The edits of one file: its path when it was sent, else its name in the project. */
   export interface FileChange {
@@ -71,20 +79,59 @@
     done: boolean;
   }
 
+  // Text received and not shown yet: the answer is drawn again at most every 50 ms,
+  // because each drawing renders all its Markdown and colours all its code.
+  let buffer = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  /** True when the list is scrolled to the end: only then it follows the new text. */
+  const atEnd = () => list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+
+  function scrollIfFollowing(follow: boolean) {
+    if (follow) void tick().then(() => (list.scrollTop = list.scrollHeight));
+  }
+
+  /** Adds the text received so far to the answer. */
+  function flush() {
+    clearTimeout(timer);
+    timer = undefined;
+    if (!buffer) return;
+    const follow = atEnd();
+    const last = messages.at(-1);
+    if (last?.role === "assistant") last.content += buffer;
+    buffer = "";
+    scrollIfFollowing(follow);
+  }
+
+  function dropBuffer() {
+    clearTimeout(timer);
+    timer = undefined;
+    buffer = "";
+  }
+
   onMount(() => {
     const unlisten = listen<ChatEvent>("chat-event", async ({ payload }) => {
       // Events of a cancelled request arrive with an old id.
       if (payload.id !== requestId || !busy) return;
-      if (payload.delta) messages[messages.length - 1].content += payload.delta;
+      if (payload.delta) {
+        buffer += payload.delta;
+        timer ??= setTimeout(flush, 50);
+      }
       if (payload.error) error = payload.error;
       if (payload.done) {
-        const edited = payload.error ? null : target;
+        flush();
+        const follow = atEnd();
+        const index = messages.length - 1;
+        // Without text there is nothing to apply: the edits must never come from the question.
+        const answered = messages[index]?.role === "assistant" && !!messages[index].content;
+        const edited = payload.error || !answered ? null : target;
+        const empty = !payload.error && !answered ? "Il provider ha dato una risposta vuota." : null;
+        if (empty) error = empty;
         finish();
-        if (edited) await applyAnswer(edited, messages.length - 1);
-        report(payload.error);
+        if (edited) await applyAnswer(edited, index);
+        report(payload.error ?? empty);
+        scrollIfFollowing(follow);
       }
-      await tick();
-      list.scrollTop = list.scrollHeight;
     });
     // A "/ai" from the phone is a question typed in this panel.
     const unlistenAsk = listen<{ id: number; text: string }>("telegram-ai", ({ payload }) => {
@@ -102,6 +149,7 @@
     });
     const stopLanguages = onLanguageLoaded(() => languagesLoaded++);
     return () => {
+      dropBuffer();
       stopLanguages();
       // The panel goes away when AI support is turned off.
       if (busy) {
@@ -155,6 +203,7 @@
   }
 
   function reset() {
+    dropBuffer();
     messages = [];
     sent = {};
     results = {};
@@ -174,6 +223,7 @@
     const history: ChatMessage[] = [...$state.snapshot(messages), { role: "user", content: text }];
     error = "";
     busy = true;
+    dropBuffer();
     // A question from the phone leaves what is being typed here alone.
     if (via === undefined) input = "";
     remote = via ?? null;
@@ -182,11 +232,13 @@
     const current = file;
     const folder = root;
     messages = [...history, { role: "assistant", content: "" }];
+    scrollIfFollowing(true);
     if (via !== undefined) sent[history.length - 1] = "Da Telegram";
     const id = (requestId = Date.now());
     try {
       const asked = history.filter((m) => m.role === "user").map((m) => m.content);
-      const context = await buildContext(current, docs, folder, folderContext, asked);
+      const reader = { list: folderFiles, read: readContext };
+      const context = await buildContext(current, docs, folder, reader, asked);
       // Stopped, or a new chat, while the folder was being read.
       if (id !== requestId || !busy) return;
       if (context) {
@@ -207,6 +259,8 @@
 
   async function stop() {
     await chatCancel();
+    // What arrived before the stop stays visible.
+    flush();
     finish();
     report("Risposta interrotta nell'IDE.");
   }
@@ -329,7 +383,10 @@
         <Dropdown
           label="Modello"
           value={model}
-          options={catalog.list.length ? catalog.list : (config?.models ?? [])}
+          options={modelOptions(config)}
+          group={(ref) => providerName(config, ref)}
+          display={(ref) => `${splitRef(ref)?.model ?? ref} · ${providerName(config, ref) || "?"}`}
+          itemName={(ref) => splitRef(ref)?.model ?? ref}
           onchange={(next) => (picked = next)}
           onopen={loadModels}
           note={catalog.loading ? "Lettura dei modelli…" : catalog.error}

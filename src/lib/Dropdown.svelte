@@ -11,6 +11,9 @@
     above = false,
     onopen,
     note = "",
+    group,
+    display = (value: string) => value,
+    itemName = display,
   }: {
     value: string;
     options: string[];
@@ -23,6 +26,12 @@
     onopen?: () => void;
     /** Shown under the list, e.g. while it is loading. */
     note?: string;
+    /** Heading under which an option is listed; options come in the order of their groups. */
+    group?: (value: string) => string;
+    /** Text of the closed button. */
+    display?: (value: string) => string;
+    /** Text of an option in the list. */
+    itemName?: (value: string) => string;
   } = $props();
 
   let open = $state(false);
@@ -34,11 +43,14 @@
   let field = $state<HTMLInputElement>();
 
   const filtered = $derived(
-    options.filter((o) => o.toLowerCase().includes(query.trim().toLowerCase())),
+    options.filter((o) =>
+      `${itemName(o)} ${group?.(o) ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()),
+    ),
   );
-  // Providers without a model list: the typed name can be used as it is.
+  // Without groups the typed name can be used as it is; with groups a name alone would
+  // not say which provider it belongs to.
   const custom = $derived(
-    query.trim() && !options.includes(query.trim()) ? query.trim() : null,
+    !group && query.trim() && !options.includes(query.trim()) ? query.trim() : null,
   );
   const entries = $derived(custom ? [...filtered, custom] : filtered);
 
@@ -115,10 +127,10 @@
     aria-haspopup="listbox"
     aria-expanded={open}
     aria-label={label}
-    title={value || placeholder}
+    title={value ? display(value) : placeholder}
     onclick={() => (open ? hide() : show())}
   >
-    <span class:muted={!value}>{value || placeholder}</span>
+    <span class:muted={!value}>{value ? display(value) : placeholder}</span>
     <span class="down"><Icon name="chevron" size={11} stroke={2} /></span>
   </button>
 
@@ -135,6 +147,9 @@
       />
       <div class="list" role="listbox" aria-label={label}>
         {#each entries as entry, i (entry)}
+          {#if group && entry !== custom && (i === 0 || group(entries[i - 1]) !== group(entry))}
+            <span class="heading">{group(entry) || "Altri"}</span>
+          {/if}
           <button
             type="button"
             role="option"
@@ -143,7 +158,7 @@
             onclick={() => choose(entry)}
             onpointerenter={() => (index = i)}
           >
-            <span class="name">{entry === custom ? `Usa «${entry}»` : entry}</span>
+            <span class="name">{entry === custom ? `Usa «${entry}»` : itemName(entry)}</span>
             {#if entry === value}<Icon name="check" size={13} />{/if}
           </button>
         {:else}
@@ -223,5 +238,14 @@
   .empty {
     display: block;
     padding: 5px 10px;
+  }
+  .heading {
+    display: block;
+    padding: 6px 10px 2px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
   }
 </style>

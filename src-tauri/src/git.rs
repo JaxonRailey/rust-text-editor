@@ -1,7 +1,8 @@
 //! Git operations through the `git` command installed on the system.
 use serde::Serialize;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Change {
@@ -64,6 +65,17 @@ fn parse_branch(header: &str) -> Branch {
 }
 
 fn git(dir: &str, args: &[&str]) -> Result<String, String> {
+    git_with(dir, args, &[], None).map(|out| String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Runs git with extra environment variables and text for its standard input.
+/// Returns the raw output: a patch must keep its line endings.
+fn git_with(
+    dir: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.current_dir(dir)
         // Nobody can answer a terminal prompt: fail at once instead of waiting.
@@ -72,15 +84,35 @@ fn git(dir: &str, args: &[&str]) -> Result<String, String> {
         // An untrusted repository must not run programs through its own config.
         .args(["-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "--literal-pathspecs"])
         .args(args);
+    for (name, value) in env {
+        cmd.env(name, value);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW: no console window flashes in the release build.
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Impossibile eseguire git: {e}"))?;
+    let out = if let Some(input) = input {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Impossibile eseguire git: {e}"))?;
+        // The input is small; a thread keeps a full pipe from blocking git.
+        let mut stdin = child.stdin.take().ok_or("Impossibile eseguire git.")?;
+        let input = input.to_vec();
+        let writer = std::thread::spawn(move || stdin.write_all(&input));
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("Impossibile eseguire git: {e}"))?;
+        let _ = writer.join();
+        out
+    } else {
+        cmd.output()
+            .map_err(|e| format!("Impossibile eseguire git: {e}"))?
+    };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let msg = if err.trim().is_empty() {
@@ -90,7 +122,7 @@ fn git(dir: &str, args: &[&str]) -> Result<String, String> {
         };
         return Err(msg.trim().to_string());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(out.stdout)
 }
 
 fn parse_status(raw: &str) -> (Branch, Vec<Change>) {
@@ -184,18 +216,34 @@ pub(crate) fn head_file(root: &str, path: &str) -> Result<Option<String>, String
     Ok(Some(text))
 }
 
-pub(crate) fn commit(root: &str, paths: &[String], message: &str) -> Result<(), String> {
-    if message.trim().is_empty() {
-        return Err("Scrivi un messaggio di commit.".into());
+/// The two-letter status code of a path, `None` when it has no change.
+fn path_code(root: &str, path: &str) -> Result<Option<String>, String> {
+    let raw = git(
+        root,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", path],
+    )?;
+    Ok(raw.split('\0').next().and_then(|f| f.get(..2)).map(str::to_string))
+}
+
+/// The text of a file in the index; `None` when the index has no such file.
+pub(crate) fn index_file(root: &str, path: &str) -> Result<Option<String>, String> {
+    let spec = format!(":{path}");
+    if git(root, &["cat-file", "-e", &spec]).is_err() {
+        return Ok(None);
     }
-    if paths.is_empty() {
-        return Err("Seleziona almeno un file.".into());
+    let bytes = git_with(root, &["show", &spec], &[], None)?;
+    if bytes.contains(&0) {
+        return Err("File binario: nessun confronto.".into());
     }
-    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// Puts whole files in the index: their lines, a deletion or a new file.
+pub(crate) fn stage_paths(root: &str, paths: &[String]) -> Result<(), String> {
     // A rename's old path no longer exists on disk or in the index, so `add` must skip it.
     let addable: Vec<&str> = paths
         .iter()
-        .copied()
+        .map(String::as_str)
         .filter(|p| {
             Path::new(root).join(p).exists()
                 || git(root, &["ls-files", "--error-unmatch", "--", p]).is_ok()
@@ -204,11 +252,355 @@ pub(crate) fn commit(root: &str, paths: &[String], message: &str) -> Result<(), 
     if !addable.is_empty() {
         git(root, &[&["add", "-A", "--"][..], &addable].concat())?;
     }
-    // Naming the paths leaves other staged files out of this commit.
-    git(
+    Ok(())
+}
+
+/// Takes files out of the index; their changes stay in the working copy.
+pub(crate) fn unstage_paths(root: &str, paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    if git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
+        git(root, &[&["reset", "-q", "HEAD", "--"][..], &paths].concat())?;
+    } else {
+        git(
+            root,
+            &[&["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--"][..], &paths].concat(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Commits what is in the index.
+pub(crate) fn commit(root: &str, message: &str) -> Result<(), String> {
+    if message.trim().is_empty() {
+        return Err("Scrivi un messaggio di commit.".into());
+    }
+    // `--quiet` fails when the index differs from HEAD.
+    if git(root, &["diff", "--cached", "--quiet"]).is_ok() {
+        return Err("Metti in stage almeno un file.".into());
+    }
+    git(root, &["commit", "-m", message])?;
+    Ok(())
+}
+
+/// A hunk of `git diff -U0`: the old lines, then the new ones.
+struct Hunk {
+    old_start: usize,
+    old_lines: Vec<Vec<u8>>,
+    new_start: usize,
+    new_lines: Vec<Vec<u8>>,
+    /// The old and new text of the last line has no final newline.
+    old_no_eol: bool,
+    new_no_eol: bool,
+}
+
+/// Splits a zero-context diff into its header and hunks.
+fn parse_hunks(diff: &[u8]) -> (Vec<u8>, Vec<Hunk>) {
+    let mut header = Vec::new();
+    let mut hunks: Vec<Hunk> = Vec::new();
+    for line in diff.split_inclusive(|&b| b == b'\n') {
+        if let Some(rest) = line.strip_prefix(b"@@ -") {
+            let text = String::from_utf8_lossy(rest);
+            let field = |part: &str| -> (usize, usize) {
+                let part = part.trim_start_matches(['-', '+']);
+                match part.split_once(',') {
+                    Some((a, b)) => (a.parse().unwrap_or(0), b.parse().unwrap_or(0)),
+                    None => (part.parse().unwrap_or(0), 1),
+                }
+            };
+            let mut parts = text.split_whitespace();
+            let (old_start, _) = field(parts.next().unwrap_or("0"));
+            let (new_start, _) = field(parts.next().unwrap_or("0"));
+            hunks.push(Hunk {
+                old_start,
+                old_lines: Vec::new(),
+                new_start,
+                new_lines: Vec::new(),
+                old_no_eol: false,
+                new_no_eol: false,
+            });
+        } else if let Some(hunk) = hunks.last_mut() {
+            match line.first() {
+                Some(b'-') => hunk.old_lines.push(line[1..].to_vec()),
+                Some(b'+') => hunk.new_lines.push(line[1..].to_vec()),
+                Some(b'\\') => {
+                    // "\ No newline at end of file" belongs to the line before it.
+                    if hunk.new_lines.is_empty() {
+                        hunk.old_no_eol = true;
+                    } else {
+                        hunk.new_no_eol = true;
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            header.extend_from_slice(line);
+        }
+    }
+    (header, hunks)
+}
+
+/// Builds the patch that stages the chosen lines. `ranges` are 1-based line numbers of the
+/// working copy, both ends included. A hunk goes in when a range touches one of its new
+/// lines: its removed lines all go in, and so do the chosen new lines, not the others.
+/// A hunk that only removes lines goes in when a range holds the lines on both sides of it.
+fn build_patch(header: &[u8], hunks: &[Hunk], ranges: &[(usize, usize)]) -> Option<Vec<u8>> {
+    let chosen = |line: usize| ranges.iter().any(|&(from, to)| from <= line && line <= to);
+    let mut body = Vec::new();
+    let mut shift: isize = 0;
+    for hunk in hunks {
+        let count = hunk.new_lines.len();
+        // Index of the new lines taken, as positions inside the hunk.
+        let taken: Vec<usize> = if count == 0 {
+            let before = hunk.new_start;
+            if ranges.iter().any(|&(from, to)| (from <= before || before == 0) && to > before) {
+                Vec::new()
+            } else {
+                continue;
+            }
+        } else {
+            let found: Vec<usize> = (0..count).filter(|i| chosen(hunk.new_start + i)).collect();
+            if found.is_empty() {
+                continue;
+            }
+            found
+        };
+        let old_count = hunk.old_lines.len();
+        let new_count = taken.len();
+        if old_count == 0 && new_count == 0 {
+            continue;
+        }
+        // Where the hunk lands: lines before a pure insertion, the first line otherwise.
+        let new_begin = if old_count == 0 {
+            hunk.old_start as isize + shift + 1
+        } else if new_count == 0 {
+            hunk.old_start as isize + shift - 1
+        } else {
+            hunk.old_start as isize + shift
+        };
+        let old_part = if old_count == 0 {
+            format!("{},0", hunk.old_start)
+        } else {
+            format!("{},{}", hunk.old_start, old_count)
+        };
+        let new_part = if new_count == 0 {
+            format!("{},0", new_begin.max(0))
+        } else {
+            format!("{},{}", new_begin.max(1), new_count)
+        };
+        body.extend_from_slice(format!("@@ -{old_part} +{new_part} @@\n").as_bytes());
+        for (i, line) in hunk.old_lines.iter().enumerate() {
+            body.push(b'-');
+            body.extend_from_slice(line);
+            if i + 1 == old_count && hunk.old_no_eol {
+                body.extend_from_slice(b"\\ No newline at end of file\n");
+            }
+        }
+        for (n, &i) in taken.iter().enumerate() {
+            body.push(b'+');
+            body.extend_from_slice(&hunk.new_lines[i]);
+            // The missing newline belongs to the last line of the file only.
+            if i + 1 == count && n + 1 == new_count && hunk.new_no_eol {
+                body.extend_from_slice(b"\\ No newline at end of file\n");
+            }
+        }
+        shift += new_count as isize - old_count as isize;
+    }
+    if body.is_empty() {
+        return None;
+    }
+    let mut patch = header.to_vec();
+    patch.extend(body);
+    Some(patch)
+}
+
+/// Stages some lines of the working copy of a file. `ranges` are 1-based line numbers.
+/// Returns the new status code of the file.
+pub(crate) fn stage_lines(
+    root: &str,
+    path: &str,
+    ranges: &[(usize, usize)],
+) -> Result<Option<String>, String> {
+    if ranges.is_empty() {
+        return Err("Seleziona almeno una riga.".into());
+    }
+    let tracked = git(root, &["ls-files", "--error-unmatch", "--", path]).is_ok();
+    if !tracked {
+        // The file enters the index empty, so its lines can be staged one by one.
+        git(root, &["add", "-N", "--", path])?;
+    }
+    let diff = git_with(
         root,
-        &[&["commit", "-m", message, "--"][..], &paths].concat(),
+        &["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--", path],
+        &[],
+        None,
     )?;
+    if diff.contains(&0) {
+        return Err("File binario: si può mettere in stage solo per intero.".into());
+    }
+    let (header, hunks) = parse_hunks(&diff);
+    let Some(patch) = build_patch(&header, &hunks, ranges) else {
+        return Err("La selezione non contiene modifiche.".into());
+    };
+    git_with(
+        root,
+        &["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "-"],
+        &[],
+        Some(&patch),
+    )?;
+    path_code(root, path)
+}
+
+/// Takes a file out of the index; returns its new status code.
+pub(crate) fn unstage(root: &str, path: &str) -> Result<Option<String>, String> {
+    unstage_paths(root, &[path.to_string()])?;
+    path_code(root, path)
+}
+
+/// Builds the patch that, applied backwards, puts back the old text of the chosen lines.
+/// The new side of the patch is the working copy, the old side the file after the revert.
+fn build_revert_patch(header: &[u8], hunks: &[Hunk], ranges: &[(usize, usize)]) -> Option<Vec<u8>> {
+    let chosen = |line: usize| ranges.iter().any(|&(from, to)| from <= line && line <= to);
+    let mut body = Vec::new();
+    let mut shift: isize = 0;
+    for hunk in hunks {
+        let count = hunk.new_lines.len();
+        let old_count = hunk.old_lines.len();
+        let (first, taken) = if count == 0 {
+            // Only removed lines: chosen with the lines on both sides of the gap.
+            let before = hunk.new_start;
+            if ranges.iter().any(|&(from, to)| (from <= before || before == 0) && to > before) {
+                (before + 1, 0..0)
+            } else {
+                continue;
+            }
+        } else {
+            let picked: Vec<usize> = (0..count).filter(|i| chosen(hunk.new_start + i)).collect();
+            let (Some(&low), Some(&high)) = (picked.first(), picked.last()) else {
+                continue;
+            };
+            (hunk.new_start + low, low..high + 1)
+        };
+        let new_count = taken.len();
+        let result_first = (first as isize + shift).max(1) as usize;
+        let minus = if old_count > 0 {
+            format!("{result_first},{old_count}")
+        } else {
+            format!("{},0", result_first - 1)
+        };
+        let plus = if new_count > 0 {
+            format!("{first},{new_count}")
+        } else {
+            format!("{},0", first - 1)
+        };
+        body.extend_from_slice(format!("@@ -{minus} +{plus} @@\n").as_bytes());
+        for (i, line) in hunk.old_lines.iter().enumerate() {
+            body.push(b'-');
+            body.extend_from_slice(line);
+            if i + 1 == old_count && hunk.old_no_eol {
+                body.extend_from_slice(b"\\ No newline at end of file\n");
+            }
+        }
+        for i in taken.clone() {
+            body.push(b'+');
+            body.extend_from_slice(&hunk.new_lines[i]);
+            if i + 1 == count && hunk.new_no_eol {
+                body.extend_from_slice(b"\\ No newline at end of file\n");
+            }
+        }
+        shift += old_count as isize - new_count as isize;
+    }
+    if body.is_empty() {
+        return None;
+    }
+    let mut patch = header.to_vec();
+    patch.extend(body);
+    Some(patch)
+}
+
+/// Throws away the changes of some lines of the working copy that are not in the index yet.
+/// `ranges` are 1-based line numbers, ends included.
+pub(crate) fn revert_lines(root: &str, path: &str, ranges: &[(usize, usize)]) -> Result<(), String> {
+    if ranges.is_empty() {
+        return Err("Seleziona almeno una riga.".into());
+    }
+    if git(root, &["ls-files", "--error-unmatch", "--", path]).is_err() {
+        return Err("File non tracciato: ripristina il file intero.".into());
+    }
+    let diff = git_with(
+        root,
+        &["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--", path],
+        &[],
+        None,
+    )?;
+    if diff.contains(&0) {
+        return Err("File binario: si può ripristinare solo per intero.".into());
+    }
+    let (header, hunks) = parse_hunks(&diff);
+    let Some(patch) = build_revert_patch(&header, &hunks, ranges) else {
+        return Err("La selezione non contiene modifiche da ripristinare (quelle in stage restano).".into());
+    };
+    git_with(
+        root,
+        &["apply", "-R", "--unidiff-zero", "--whitespace=nowarn", "-"],
+        &[],
+        Some(&patch),
+    )?;
+    Ok(())
+}
+
+/// Takes some lines out of the index: the changes of the index against HEAD that fall in
+/// `ranges` (1-based line numbers of the index) go back to the text of HEAD.
+pub(crate) fn unstage_lines(root: &str, path: &str, ranges: &[(usize, usize)]) -> Result<(), String> {
+    if ranges.is_empty() {
+        return Err("Seleziona almeno una riga.".into());
+    }
+    let diff = git_with(
+        root,
+        &["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--", path],
+        &[],
+        None,
+    )?;
+    if diff.contains(&0) {
+        return Err("File binario: si può togliere dallo stage solo per intero.".into());
+    }
+    let (header, hunks) = parse_hunks(&diff);
+    let Some(patch) = build_revert_patch(&header, &hunks, ranges) else {
+        return Err("La selezione non contiene modifiche in stage.".into());
+    };
+    git_with(
+        root,
+        &["apply", "--cached", "-R", "--unidiff-zero", "--whitespace=nowarn", "-"],
+        &[],
+        Some(&patch),
+    )?;
+    Ok(())
+}
+
+/// Puts a file back as it is at HEAD, in the index and on disk. A file that HEAD does not
+/// have is removed; a renamed one goes back to its old name.
+pub(crate) fn revert_file(root: &str, path: &str, from: Option<&str>) -> Result<(), String> {
+    let has_head = git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok();
+    for (name, is_old) in std::iter::once((path, false)).chain(from.map(|f| (f, true))) {
+        let relative = Path::new(name);
+        if relative.is_absolute()
+            || relative.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("Percorso non valido.".into());
+        }
+        let in_head = has_head && git(root, &["cat-file", "-e", &format!("HEAD:{name}")]).is_ok();
+        if in_head {
+            git(root, &["restore", "--source=HEAD", "--staged", "--worktree", "--", name])?;
+        } else if !is_old {
+            git(root, &["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", name])?;
+            let file = Path::new(root).join(name);
+            if file.is_file() {
+                std::fs::remove_file(file).map_err(|e| e.to_string())?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -295,7 +687,9 @@ fn log(root: &str) -> Result<Vec<Commit>, String> {
     let raw = git(root, &args)?;
     let fields: Vec<&str> = raw.split('\0').collect();
     Ok(fields
-        .chunks_exact(6)
+        .as_chunks::<6>()
+        .0
+        .iter()
         .map(|f| Commit {
             hash: f[0].to_string(),
             parents: f[1].split_whitespace().map(str::to_string).collect(),
@@ -431,8 +825,60 @@ pub async fn git_head_file(root: String, path: String) -> Result<Option<String>,
 }
 
 #[tauri::command]
-pub async fn git_commit(root: String, paths: Vec<String>, message: String) -> Result<(), String> {
-    blocking(move || commit(&root, &paths, &message)).await
+pub async fn git_index_file(root: String, path: String) -> Result<Option<String>, String> {
+    blocking(move || index_file(&root, &path)).await
+}
+
+#[tauri::command]
+pub async fn git_commit(root: String, message: String) -> Result<(), String> {
+    blocking(move || commit(&root, &message)).await
+}
+
+#[tauri::command]
+pub async fn git_stage(root: String, paths: Vec<String>) -> Result<(), String> {
+    blocking(move || stage_paths(&root, &paths)).await
+}
+
+#[tauri::command]
+pub async fn git_unstage_paths(root: String, paths: Vec<String>) -> Result<(), String> {
+    blocking(move || unstage_paths(&root, &paths)).await
+}
+
+#[tauri::command]
+pub async fn git_unstage_lines(
+    root: String,
+    path: String,
+    ranges: Vec<(usize, usize)>,
+) -> Result<(), String> {
+    blocking(move || unstage_lines(&root, &path, &ranges)).await
+}
+
+#[tauri::command]
+pub async fn git_revert_lines(
+    root: String,
+    path: String,
+    ranges: Vec<(usize, usize)>,
+) -> Result<(), String> {
+    blocking(move || revert_lines(&root, &path, &ranges)).await
+}
+
+#[tauri::command]
+pub async fn git_revert_file(root: String, path: String, from: Option<String>) -> Result<(), String> {
+    blocking(move || revert_file(&root, &path, from.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn git_stage_lines(
+    root: String,
+    path: String,
+    ranges: Vec<(usize, usize)>,
+) -> Result<Option<String>, String> {
+    blocking(move || stage_lines(&root, &path, &ranges)).await
+}
+
+#[tauri::command]
+pub async fn git_unstage(root: String, path: String) -> Result<Option<String>, String> {
+    blocking(move || unstage(&root, &path)).await
 }
 
 #[tauri::command]
@@ -512,7 +958,7 @@ mod tests {
         let st = status(&s(&one)).unwrap().unwrap();
         assert!(!st.has_remote);
         std::fs::write(one.join("a.txt"), "uno\n").unwrap();
-        commit(&s(&one), &["a.txt".into()], "primo").unwrap();
+        commit_files(&s(&one), &["a.txt".into()], "primo");
         assert!(push(&s(&one)).unwrap_err().contains("Nessun remote"));
 
         // First push creates the remote branch and tracks it.
@@ -527,7 +973,7 @@ mod tests {
         git(&s(&base), &["clone", "-q", &s(&bare), "two"]).unwrap();
         configure(&s(&two));
         std::fs::write(two.join("b.txt"), "due\n").unwrap();
-        commit(&s(&two), &["b.txt".into()], "secondo").unwrap();
+        commit_files(&s(&two), &["b.txt".into()], "secondo");
         assert_eq!(status(&s(&two)).unwrap().unwrap().ahead, 1);
         push(&s(&two)).unwrap();
         pull(&s(&one)).unwrap();
@@ -548,16 +994,16 @@ mod tests {
         configure(&root);
         assert!(log(&root).unwrap().is_empty());
         std::fs::write(dir.join("a.txt"), "uno\n").unwrap();
-        commit(&root, &["a.txt".into()], "primo").unwrap();
+        commit_files(&root, &["a.txt".into()], "primo");
         let main = status(&root).unwrap().unwrap().branch;
         let first = log(&root).unwrap()[0].hash.clone();
 
         create_branch(&root, "lavoro", None).unwrap();
         std::fs::write(dir.join("a.txt"), "due\n").unwrap();
-        commit(&root, &["a.txt".into()], "secondo").unwrap();
+        commit_files(&root, &["a.txt".into()], "secondo");
         switch(&root, &main, false).unwrap();
         std::fs::write(dir.join("b.txt"), "b\n").unwrap();
-        commit(&root, &["b.txt".into()], "terzo").unwrap();
+        commit_files(&root, &["b.txt".into()], "terzo");
         git(&root, &["merge", "--no-edit", "-q", "lavoro"]).unwrap();
 
         let commits = log(&root).unwrap();
@@ -629,7 +1075,7 @@ mod tests {
         init(&s(&source)).unwrap();
         configure(&s(&source));
         std::fs::write(source.join("a.txt"), "uno").unwrap();
-        commit(&s(&source), &["a.txt".into()], "primo").unwrap();
+        commit_files(&s(&source), &["a.txt".into()], "primo");
 
         let cloned = clone(&s(&source), &s(&parent)).unwrap();
         assert!(Path::new(&cloned).join("a.txt").is_file());
@@ -658,7 +1104,7 @@ mod tests {
         assert_eq!(status(&root).unwrap().unwrap().changes.len(), 2);
         assert_eq!(diff(&root, "a.txt", true).unwrap(), "+ciao\n");
 
-        commit(&root, &["a.txt".into()], "primo").unwrap();
+        commit_files(&root, &["a.txt".into()], "primo");
         let left = status(&root).unwrap().unwrap().changes;
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].path, "b.txt");
@@ -669,9 +1115,147 @@ mod tests {
         assert_eq!(head_file(&root, "b.txt").unwrap(), None);
 
         git(&root, &["mv", "a.txt", "c.txt"]).unwrap();
-        commit(&root, &["c.txt".into(), "a.txt".into()], "rinomina").unwrap();
+        commit_files(&root, &["c.txt".into(), "a.txt".into()], "rinomina");
         assert_eq!(status(&root).unwrap().unwrap().changes.len(), 1);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn commit_files(root: &str, paths: &[String], message: &str) {
+        stage_paths(root, paths).unwrap();
+        commit(root, message).unwrap();
+    }
+
+    fn repo(name: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("text-editor-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        git(&root, &["init", "-q"]).unwrap();
+        git(&root, &["config", "user.name", "Test"]).unwrap();
+        git(&root, &["config", "user.email", "test@example.test"]).unwrap();
+        git(&root, &["config", "commit.gpgsign", "false"]).unwrap();
+        // The test files are written with "\n": no conversion on this machine's settings.
+        git(&root, &["config", "core.autocrlf", "false"]).unwrap();
+        (dir, root)
+    }
+
+    #[test]
+    fn stages_some_lines_and_commits_the_index() {
+        let (dir, root) = repo("stage");
+        std::fs::write(dir.join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+        std::fs::write(dir.join("other.txt"), "x\n").unwrap();
+        commit_files(&root, &["a.txt".into(), "other.txt".into()], "base");
+
+        std::fs::write(dir.join("a.txt"), "1\nB\n3\nD\n5\n").unwrap();
+        assert!(stage_lines(&root, "a.txt", &[(1, 1)]).is_err());
+        assert_eq!(stage_lines(&root, "a.txt", &[(2, 2)]).unwrap().as_deref(), Some("MM"));
+        let staged = git(&root, &["diff", "--cached", "--no-color", "-U0"]).unwrap();
+        assert!(staged.contains("+B") && !staged.contains("+D"), "{staged}");
+        let rest = git(&root, &["diff", "--no-color", "-U0"]).unwrap();
+        assert!(rest.contains("+D") && !rest.contains("+B"), "{rest}");
+
+        // Nothing staged, nothing to commit.
+        std::fs::write(dir.join("other.txt"), "y\n").unwrap();
+        commit(&root, "parziale").unwrap();
+        assert_eq!(head_file(&root, "a.txt").unwrap().as_deref(), Some("1\nB\n3\n4\n5\n"));
+        assert_eq!(head_file(&root, "other.txt").unwrap().as_deref(), Some("x\n"));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "1\nB\n3\nD\n5\n");
+        assert!(commit(&root, "vuoto").is_err());
+
+        // Whole files: stage, then take out again.
+        stage_paths(&root, &["a.txt".into(), "other.txt".into()]).unwrap();
+        assert_eq!(path_code(&root, "other.txt").unwrap().as_deref(), Some("M "));
+        unstage_paths(&root, &["other.txt".into()]).unwrap();
+        assert_eq!(unstage(&root, "a.txt").unwrap().as_deref(), Some(" M"));
+        assert_eq!(path_code(&root, "other.txt").unwrap().as_deref(), Some(" M"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stages_a_removed_line_a_new_file_and_a_missing_newline() {
+        let (dir, root) = repo("stage2");
+        std::fs::write(dir.join("a.txt"), "a\nb\nc\nd\n").unwrap();
+        std::fs::write(dir.join("t.txt"), "a\nb").unwrap();
+        commit_files(&root, &["a.txt".into(), "t.txt".into()], "base");
+
+        // A removed line is chosen by the lines on both sides of it.
+        std::fs::write(dir.join("a.txt"), "a\nc\nd\n").unwrap();
+        assert!(stage_lines(&root, "a.txt", &[(1, 1)]).is_err());
+        assert_eq!(stage_lines(&root, "a.txt", &[(1, 2)]).unwrap().as_deref(), Some("M "));
+        assert_eq!(git(&root, &["show", ":a.txt"]).unwrap(), "a\nc\nd\n");
+
+        // Only some lines of a new file.
+        std::fs::write(dir.join("n.txt"), "x\ny\nz\n").unwrap();
+        assert_eq!(stage_lines(&root, "n.txt", &[(2, 2)]).unwrap().as_deref(), Some("AM"));
+        assert_eq!(git(&root, &["show", ":n.txt"]).unwrap(), "y\n");
+        commit(&root, "nuovo").unwrap();
+        assert_eq!(head_file(&root, "n.txt").unwrap().as_deref(), Some("y\n"));
+
+        // The last line has no newline, before and after.
+        std::fs::write(dir.join("t.txt"), "a\nB").unwrap();
+        stage_lines(&root, "t.txt", &[(2, 2)]).unwrap();
+        assert_eq!(git(&root, &["show", ":t.txt"]).unwrap(), "a\nB");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn takes_some_lines_out_of_the_index() {
+        let (dir, root) = repo("unstage");
+        std::fs::write(dir.join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+        commit_files(&root, &["a.txt".into()], "base");
+        std::fs::write(dir.join("a.txt"), "1\nB\n3\nD\n5\n").unwrap();
+        stage_paths(&root, &["a.txt".into()]).unwrap();
+        assert!(unstage_lines(&root, "a.txt", &[(1, 1)]).is_err());
+        unstage_lines(&root, "a.txt", &[(2, 2)]).unwrap();
+        assert_eq!(git(&root, &["show", ":a.txt"]).unwrap(), "1\n2\n3\nD\n5\n");
+        // The working copy is untouched, and the line is back among the unstaged ones.
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "1\nB\n3\nD\n5\n");
+        assert_eq!(path_code(&root, "a.txt").unwrap().as_deref(), Some("MM"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reverts_some_lines_or_a_whole_file() {
+        let (dir, root) = repo("revert");
+        std::fs::write(dir.join("a.txt"), "1\n2\n3\n4\n5\n6\n7\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        commit_files(&root, &["a.txt".into(), "b.txt".into()], "base");
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+
+        // Changed, removed and added lines in three places; the middle one goes back.
+        std::fs::write(dir.join("a.txt"), "1\nTWO\n3\n5\n6\nsix-b\n7\nend\n").unwrap();
+        assert!(revert_lines(&root, "a.txt", &[(1, 1)]).is_err());
+        revert_lines(&root, "a.txt", &[(3, 4)]).unwrap();
+        assert_eq!(read("a.txt"), "1\nTWO\n3\n4\n5\n6\nsix-b\n7\nend\n");
+        // The added lines at the end and in the middle.
+        revert_lines(&root, "a.txt", &[(7, 7), (9, 9)]).unwrap();
+        assert_eq!(read("a.txt"), "1\nTWO\n3\n4\n5\n6\n7\n");
+        revert_lines(&root, "a.txt", &[(2, 2)]).unwrap();
+        assert_eq!(read("a.txt"), "1\n2\n3\n4\n5\n6\n7\n");
+
+        // Lines already in the index stay.
+        std::fs::write(dir.join("a.txt"), "ONE\n2\n3\n4\n5\n6\nSEVEN\n").unwrap();
+        stage_lines(&root, "a.txt", &[(1, 1)]).unwrap();
+        revert_lines(&root, "a.txt", &[(1, 7)]).unwrap();
+        assert_eq!(read("a.txt"), "ONE\n2\n3\n4\n5\n6\n7\n");
+
+        // A new file cannot be reverted by lines, only whole.
+        std::fs::write(dir.join("n.txt"), "n\n").unwrap();
+        assert!(revert_lines(&root, "n.txt", &[(1, 1)]).is_err());
+        revert_file(&root, "n.txt", None).unwrap();
+        assert!(!dir.join("n.txt").exists());
+
+        // A tracked file with staged and unstaged changes goes back to HEAD.
+        std::fs::write(dir.join("b.txt"), "changed\n").unwrap();
+        stage_paths(&root, &["b.txt".into()]).unwrap();
+        std::fs::write(dir.join("b.txt"), "changed again\n").unwrap();
+        revert_file(&root, "b.txt", None).unwrap();
+        assert_eq!(read("b.txt"), "b\n");
+        revert_file(&root, "a.txt", None).unwrap();
+        assert_eq!(read("a.txt"), "1\n2\n3\n4\n5\n6\n7\n");
+        assert!(status(&root).unwrap().unwrap().changes.is_empty());
+        assert!(revert_file(&root, "../x", None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

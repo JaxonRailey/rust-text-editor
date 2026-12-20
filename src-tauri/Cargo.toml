@@ -1,6 +1,6 @@
 [package]
 name = "text-editor"
-version = "0.2.0"
+version = "0.3.0"
 description = "Editor di codice leggero con chat AI"
 license = "MIT"
 authors = []
@@ -32,6 +32,8 @@ windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_Window
 notify = "9.0.0"
 getrandom = "0.3"
 tauri-plugin-updater = "2"
+# Already built for Tauri and reqwest: only its timers and Notify are used directly.
+tokio = { version = "1", features = ["time", "sync"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

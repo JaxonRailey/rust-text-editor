@@ -1,3 +1,10 @@
+/* Codicons: the icon font of VS Code (CC BY 4.0). Only a few glyphs are used, see Icon.svelte. */
+@font-face {
+  font-family: "codicon";
+  font-display: block;
+  src: url("../node_modules/@vscode/codicons/dist/codicon.ttf") format("truetype");
+}
+
 /* Design tokens: one palette for the whole app and the editor theme. */
 :root {
   /* Neutral graphite surfaces, from the deepest to the most raised. */
@@ -121,16 +128,6 @@ input:focus,
 textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-input[type="checkbox"] {
-  accent-color: var(--accent-strong);
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  padding: 0;
-  box-shadow: none;
-  cursor: pointer;
 }
 
 :focus-visible {

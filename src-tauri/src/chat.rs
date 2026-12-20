@@ -1,5 +1,5 @@
 //! Streaming chat with any OpenAI-compatible `/chat/completions` endpoint.
-use crate::config::{self, Config};
+use crate::config::{self, Endpoint};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -87,7 +87,7 @@ pub(crate) fn with_system(prompt: &str, context: Option<&str>, history: Vec<Mess
 }
 
 pub(crate) async fn stream(
-    config: Config,
+    config: Endpoint,
     messages: Vec<Message>,
     mut on_delta: impl FnMut(String),
 ) -> Result<(), String> {
@@ -154,11 +154,12 @@ fn parse_models(body: &Value) -> Vec<String> {
     models
 }
 
-/// Asks the provider for its models. The stored key is used only for the stored address,
-/// so typing another URL never sends it elsewhere.
+/// Asks a provider for its models. The stored key of `provider` is used only for its
+/// stored address, so typing another URL never sends it elsewhere.
 #[tauri::command]
 pub async fn list_models(
     app: AppHandle,
+    provider: Option<String>,
     base_url: String,
     api_key: Option<String>,
 ) -> Result<Vec<String>, String> {
@@ -167,7 +168,13 @@ pub async fn list_models(
     let key = api_key
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
-        .or_else(|| (base == config.base_url).then(|| config.api_key.clone()))
+        .or_else(|| {
+            config
+                .providers
+                .iter()
+                .find(|p| Some(&p.id) == provider.as_ref() && p.base_url == base)
+                .map(|p| p.api_key.clone())
+        })
         .unwrap_or_default();
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
@@ -200,16 +207,11 @@ pub fn chat_send(
     context: Option<String>,
     model: Option<String>,
 ) -> Result<(), String> {
-    let mut config = config::load(&app)?;
+    let config = config::load(&app)?;
     // The composer may pick a model other than the default one.
-    if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
-        config.model = model;
-    }
-    if config.model.is_empty() {
-        return Err("Imposta il modello nelle impostazioni della chat.".into());
-    }
+    let endpoint = config.endpoint(model.as_deref())?;
     cancel(&state);
-    let messages = with_system(&config.system_prompt, context.as_deref(), messages);
+    let messages = with_system(config.prompt(), context.as_deref(), messages);
     let task = tauri::async_runtime::spawn(async move {
         let emit = |delta, error, done| {
             let _ = app.emit(
@@ -222,7 +224,7 @@ pub fn chat_send(
                 },
             );
         };
-        let result = stream(config, messages, |text| emit(Some(text), None, false)).await;
+        let result = stream(endpoint, messages, |text| emit(Some(text), None, false)).await;
         emit(None, result.err(), true);
     });
     *state.0.lock().unwrap() = Some(task);
@@ -286,10 +288,10 @@ mod tests {
     #[test]
     #[ignore]
     fn https_handshake_reaches_the_provider() {
-        let config = Config {
+        let config = Endpoint {
+            base_url: "https://api.openai.com/v1".into(),
             model: "x".into(),
             api_key: "chiave-finta".into(),
-            ..Config::default()
         };
         let error = tauri::async_runtime::block_on(stream(config, Vec::new(), |_| {})).unwrap_err();
         assert!(error.contains("401"), "{error}");

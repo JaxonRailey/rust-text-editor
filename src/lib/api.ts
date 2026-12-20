@@ -22,12 +22,31 @@ export interface GitStatus {
   changes: Change[];
 }
 
-export interface Config {
+/** A provider as the backend shows it: the key itself never arrives. */
+export interface ProviderInfo {
+  id: string;
+  name: string;
   base_url: string;
-  model: string;
   models: string[];
   has_key: boolean;
+}
+
+/** A provider sent back to be saved. `api_key: null` keeps the stored key. */
+export interface ProviderInput {
+  id: string;
+  name: string;
+  base_url: string;
+  models: string[];
+  api_key: string | null;
+}
+
+export interface Config {
+  providers: ProviderInfo[];
+  /** The default model: `provider id::model name`. */
+  model: string;
+  /** The prompt in use: the user's, or the default. */
   system_prompt: string;
+  default_system_prompt: string;
 }
 
 export interface ChatMessage {
@@ -62,8 +81,8 @@ export const projectFile = (root: string, relative: string, create: boolean) =>
 
 export const settingsPath = () => invoke<string>("settings_path");
 
-export const listModels = (baseUrl: string, apiKey: string | null) =>
-  invoke<string[]>("list_models", { baseUrl, apiKey });
+export const listModels = (provider: string | null, baseUrl: string, apiKey: string | null) =>
+  invoke<string[]>("list_models", { provider, baseUrl, apiKey });
 
 export interface SearchOptions {
   matchCase: boolean;
@@ -110,6 +129,8 @@ export const listDir = (path: string) => invoke<Entry[]>("list_dir", { path });
 export const readFile = (path: string) =>
   invoke<{ content: string; mtime: number }>("read_file", { path });
 
+export const readImage = (path: string) => invoke<ArrayBuffer>("read_image", { path });
+
 export const writeFile = (path: string, content: string, expectedMtime: number | null) =>
   invoke<number>("write_file", { path, content, expectedMtime });
 
@@ -127,6 +148,8 @@ export const movePath = (path: string, dir: string) => invoke<string>("move_path
 export const duplicateFile = (path: string) => invoke<string>("duplicate_file", { path });
 
 export const deletePath = (path: string) => invoke<void>("delete_path", { path });
+
+export const revealPath = (path: string) => invoke<void>("reveal_path", { path });
 
 export const formatRust = (code: string) => invoke<string>("format_rust", { code });
 
@@ -168,8 +191,40 @@ export const gitCreateBranch = (root: string, name: string, start: string | null
 export const gitHeadFile = (root: string, path: string) =>
   invoke<string | null>("git_head_file", { root, path });
 
-export const gitCommit = (root: string, paths: string[], message: string) =>
-  invoke<void>("git_commit", { root, paths, message });
+export const gitCommit = (root: string, message: string) =>
+  invoke<void>("git_commit", { root, message });
+
+/** Puts whole files in the index. */
+export const gitStage = (root: string, paths: string[]) =>
+  invoke<void>("git_stage", { root, paths });
+
+/** Takes whole files out of the index. */
+export const gitUnstagePaths = (root: string, paths: string[]) =>
+  invoke<void>("git_unstage_paths", { root, paths });
+
+/** Takes lines out of the index (line numbers of the index, 1-based, ends included). */
+export const gitUnstageLines = (root: string, path: string, ranges: [number, number][]) =>
+  invoke<void>("git_unstage_lines", { root, path, ranges });
+
+/** Throws away the unstaged changes of some lines (1-based, ends included). */
+export const gitRevertLines = (root: string, path: string, ranges: [number, number][]) =>
+  invoke<void>("git_revert_lines", { root, path, ranges });
+
+/** Puts a file back as it is at HEAD; `from` is the old name of a renamed file. */
+export const gitRevertFile = (root: string, path: string, from: string | null) =>
+  invoke<void>("git_revert_file", { root, path, from });
+
+/** The text of a file in the index; null when the index has no such file. */
+export const gitIndexFile = (root: string, path: string) =>
+  invoke<string | null>("git_index_file", { root, path });
+
+/** Stages lines of the working copy (1-based, ends included); returns the new status code. */
+export const gitStageLines = (root: string, path: string, ranges: [number, number][]) =>
+  invoke<string | null>("git_stage_lines", { root, path, ranges });
+
+/** Takes a file out of the index; returns the new status code. */
+export const gitUnstage = (root: string, path: string) =>
+  invoke<string | null>("git_unstage", { root, path });
 
 export const gitInit = (dir: string) => invoke<void>("git_init", { dir });
 
@@ -182,13 +237,8 @@ export const gitPull = (root: string) => invoke<void>("git_pull", { root });
 
 export const getConfig = () => invoke<Config>("get_config");
 
-export const saveConfig = (
-  baseUrl: string,
-  model: string,
-  models: string[],
-  apiKey: string | null,
-  systemPrompt: string,
-) => invoke<Config>("save_config", { baseUrl, model, models, apiKey, systemPrompt });
+export const saveConfig = (providers: ProviderInput[], model: string, systemPrompt: string) =>
+  invoke<Config>("save_config", { providers, model, systemPrompt });
 
 export const chatSend = (
   id: number,
@@ -203,8 +253,13 @@ export interface ContextFile {
   content: string;
 }
 
-export const folderContext = (root: string) =>
-  invoke<{ files: ContextFile[]; skipped: number }>("folder_context", { root });
+/** The files of the folder the chat may send, without their content. */
+export const folderFiles = (root: string) =>
+  invoke<{ path: string; relative: string }[]>("folder_files", { root });
+
+/** The content of the named files; `skipped` are those too large or not text. */
+export const readContext = (root: string, relatives: string[]) =>
+  invoke<{ files: ContextFile[]; skipped: string[] }>("read_context", { root, relatives });
 
 export const chatCancel = () => invoke<void>("chat_cancel");
 

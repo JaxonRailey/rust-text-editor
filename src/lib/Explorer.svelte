@@ -1,14 +1,16 @@
 <script lang="ts">
-  import { ask } from "@tauri-apps/plugin-dialog";
+  import { ask } from "./dialogs.svelte";
   import { SvelteSet } from "svelte/reactivity";
   import {
     baseName,
     createDir,
     createFile,
     duplicateFile,
+    gitStatus,
     listDir,
     movePath,
     renamePath,
+    revealPath,
     within,
     type Entry,
   } from "./api";
@@ -31,7 +33,7 @@
     root: string;
     active: string | null;
     version: number;
-    onopen: (path: string) => void;
+    onopen: (path: string, focus?: boolean) => void;
     onrenamed: (from: string, to: string) => void;
     ondelete: (path: string, isDir: boolean) => void;
     onchanged: () => void;
@@ -50,6 +52,43 @@
   let dropDir = $state<string | null>(null);
 
   let menu: ContextMenu;
+
+  /** Colour of the files Git sees as changed, and of the folders that hold them. */
+  let marks = $state<Map<string, string>>(new Map());
+  const key = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  const rank: Record<string, number> = { modified: 3, added: 2, renamed: 1, deleted: 0 };
+  let reading = 0;
+  $effect(() => {
+    void version;
+    const dir = root;
+    const turn = ++reading;
+    gitStatus(dir).then(
+      (status) => {
+        if (turn !== reading) return;
+        const next = new Map<string, string>();
+        const top = key(dir);
+        for (const change of status?.changes ?? []) {
+          const code = change.code;
+          const letter = code === "??" ? "?" : (code[1] !== " " ? code[1] : code[0]);
+          const kind =
+            letter === "?" || letter === "A" ? "added" : letter === "D" ? "deleted" : letter === "R" || letter === "C" ? "renamed" : "modified";
+          let path = key(`${status!.root}/${change.path}`);
+          next.set(path, kind);
+          // The folders above take the strongest colour of what they hold.
+          const up = kind === "deleted" ? "modified" : kind;
+          while (path.length > top.length) {
+            path = path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+            if (path.length <= top.length) break;
+            const old = next.get(path);
+            if (!old || rank[up] > rank[old]) next.set(path, up);
+          }
+        }
+        marks = next;
+      },
+      () => turn === reading && (marks = new Map()),
+    );
+  });
+  const markOf = (path: string) => marks.get(key(path)) ?? null;
 
   $effect(() => {
     void version;
@@ -123,6 +162,22 @@
   /** The folder that holds a path. */
   const parent = (path: string) => path.slice(0, path.length - baseName(path).length - 1);
 
+  async function reveal(entry: Entry) {
+    try {
+      await revealPath(entry.path);
+    } catch (e) {
+      onerror(`${entry.name}: ${e}`);
+    }
+  }
+
+  async function copyPath(entry: Entry) {
+    try {
+      await navigator.clipboard.writeText(entry.path);
+    } catch (e) {
+      onerror(`${entry.name}: ${e}`);
+    }
+  }
+
   function showMenu(event: MouseEvent, entry: Entry | null) {
     // On a file, new items go next to it.
     const dir = !entry ? root : entry.is_dir ? entry.path : parent(entry.path);
@@ -133,10 +188,17 @@
     if (entry) {
       items.push({ label: "Rinomina", keys: "F2", run: () => rename(entry.path) });
       if (!entry.is_dir) items.push({ label: "Duplica", run: () => void duplicate(entry.path) });
-      items.push({ label: "Elimina", keys: "Canc", run: () => ondelete(entry.path, entry.is_dir) });
+      // Files go with Canc only; folders keep the menu entry.
+      if (entry.is_dir) {
+        items.push({ label: "Elimina", keys: "Canc", run: () => ondelete(entry.path, entry.is_dir) });
+      }
       if (onshare && !entry.is_dir) {
         items.push({ label: "Invia a Telegram", run: () => onshare(entry.path) });
       }
+      items.push(
+        { label: "Mostra in Esplora file", run: () => void reveal(entry) },
+        { label: "Copia percorso", run: () => void copyPath(entry) },
+      );
     }
     void menu.show(event, items);
   }
@@ -245,7 +307,7 @@
     <NameInput {tree} depth={0} folder={editing.folder} />
   {/if}
   {#each entries as entry (entry.path)}
-    <TreeNode {entry} depth={0} {active} {version} {tree} {onopen} />
+    <TreeNode {entry} depth={0} {active} {version} {tree} {markOf} {onopen} />
   {/each}
 </div>
 

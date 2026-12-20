@@ -56,8 +56,9 @@ struct AiRequest {
     text: String,
 }
 
+/// The state, and the signal that the panel has answered a "/ai".
 #[derive(Default)]
-pub struct TelegramState(Mutex<Inner>);
+pub struct TelegramState(Mutex<Inner>, tokio::sync::Notify);
 
 struct Bot {
     client: reqwest::Client,
@@ -272,9 +273,7 @@ async fn ask(app: &AppHandle, bot: &Bot, chat: i64, text: &str) -> Result<String
     if !config::features(app).ai {
         return Err("L'assistente AI è disattivato nelle impostazioni dell'IDE.".into());
     }
-    if config::load(app)?.model.is_empty() {
-        return Err("Imposta il modello nelle impostazioni della chat dell'IDE.".into());
-    }
+    config::load(app)?.endpoint(None)?;
     let id = {
         let state = app.state::<TelegramState>();
         let mut inner = state.0.lock().unwrap();
@@ -288,9 +287,9 @@ async fn ask(app: &AppHandle, bot: &Bot, chat: i64, text: &str) -> Result<String
     let _ = app.emit("telegram-ai", AiRequest { id, text: text.to_string() });
     let started = Instant::now();
     let mut typed: Option<Instant> = None;
+    let state = app.state::<TelegramState>();
     let result = loop {
         {
-            let state = app.state::<TelegramState>();
             let mut inner = state.0.lock().unwrap();
             if let Some(reply) = inner.ai_reply.take() {
                 break reply;
@@ -310,7 +309,8 @@ async fn ask(app: &AppHandle, bot: &Bot, chat: i64, text: &str) -> Result<String
                 .await;
             typed = Some(Instant::now());
         }
-        sleep(Duration::from_millis(300)).await;
+        // Woken by the answer, or after a while to send "typing…" again.
+        let _ = tokio::time::timeout(Duration::from_secs(4), state.1.notified()).await;
     };
     if let Some(message) = waiting {
         let _ = bot
@@ -334,6 +334,8 @@ pub fn telegram_ai_reply(
             Some(error) => Err(error),
             None => Ok(text.unwrap_or_default()),
         });
+        // A permit is kept if the command is not waiting yet: the answer is never missed.
+        state.1.notify_one();
     }
 }
 
@@ -544,7 +546,7 @@ async fn run(app: AppHandle, bot: Bot, mut paired: Option<i64>) {
 }
 
 async fn sleep(time: Duration) {
-    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(time)).await;
+    tokio::time::sleep(time).await;
 }
 
 /// Stops the running connection and starts one with the stored settings.

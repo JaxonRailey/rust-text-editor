@@ -71,6 +71,13 @@
     const open = unsaved;
     const id = ++latest;
     busy = !!query;
+    // An empty field needs no search: nothing is sent to the backend.
+    if (!query) {
+      results = null;
+      listed = request;
+      error = "";
+      return;
+    }
     const timer = setTimeout(async () => {
       try {
         const found = await searchFiles(request, open);

@@ -9,16 +9,15 @@
       "M6 9v6 M15 6a3 3 0 1 0 6 0 3 3 0 0 0-6 0Z M3 6a3 3 0 1 0 6 0 3 3 0 0 0-6 0Z M3 18a3 3 0 1 0 6 0 3 3 0 0 0-6 0Z M18 9c0 4.5-6 4-10.5 7.5",
     graph:
       "M7 8v8 M9 6.5c6 .5 8 2 8 5 M17 16.5c0-1.5 0-3 0-4.5 M9 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z M19 13.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
-    "folder-plus":
-      "M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h9A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Z M12 11v6 M9 14h6",
+    "folder-open":
+      "M3 19V6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h7A1.5 1.5 0 0 1 19 9v1.5 M3 19l2.7-7.5A1.5 1.5 0 0 1 7.1 10.5H21a1 1 0 0 1 .94 1.34L19.4 18.5A1.5 1.5 0 0 1 18 19Z",
     folder:
       "M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h9A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Z",
     file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z M14 3v5h5",
     plus: "M12 5v14 M5 12h14",
+    minus: "M5 12h14",
     broadcast:
       "M12 13a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z M8.5 15.5a5 5 0 0 1 0-7 M15.5 8.5a5 5 0 0 1 0 7 M5.6 18.4a9 9 0 0 1 0-12.8 M18.4 5.6a9 9 0 0 1 0 12.8",
-    "file-plus":
-      "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z M14 3v5h5 M12 11v6 M9 14h6",
     sliders: "M4 7h16 M4 12h16 M4 17h16 M9 5v4 M15 10v4 M7 15v4",
     layers: "M12 3 3 8l9 5 9-5Z M3 12.5l9 5 9-5 M3 17l9 5 9-5",
     pencil: "M4 20l1-4L16 5l3 3L8 19Z M14 7l3 3",
@@ -46,7 +45,15 @@
     trash: "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13",
   } as const;
 
-  export type IconName = keyof typeof paths;
+  // Glyphs of the Codicons font (VS Code, CC BY 4.0, github.com/microsoft/vscode-codicons):
+  // the "new file" and "new folder" icons that editor users already know.
+  const glyphs = {
+    "file-plus": "\uea7f",
+    "folder-plus": "\uea80",
+  } as const;
+
+  export type IconName = keyof typeof paths | keyof typeof glyphs;
+  const isGlyph = (name: IconName): name is keyof typeof glyphs => name in glyphs;
 </script>
 
 <script lang="ts">
@@ -57,6 +64,9 @@
   }: { name: IconName; size?: number; stroke?: number } = $props();
 </script>
 
+{#if isGlyph(name)}
+  <span class="glyph" style:font-size="{size + 1}px" style:width="{size}px" style:height="{size}px" aria-hidden="true">{glyphs[name]}</span>
+{:else}
 <svg
   class="icon"
   viewBox="0 0 24 24"
@@ -67,8 +77,19 @@
 >
   <path d={paths[name]} />
 </svg>
+{/if}
 
 <style>
+  .glyph {
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    font-family: "codicon";
+    font-style: normal;
+    font-weight: normal;
+    line-height: 1;
+    -webkit-font-smoothing: antialiased;
+  }
   .icon {
     flex-shrink: 0;
     fill: none;

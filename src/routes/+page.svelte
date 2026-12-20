@@ -5,7 +5,9 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { listen } from "@tauri-apps/api/event";
-  import { ask, open } from "@tauri-apps/plugin-dialog";
+  import { open } from "@tauri-apps/plugin-dialog";
+  import Dialog from "$lib/Dialog.svelte";
+  import { ask } from "$lib/dialogs.svelte";
   import { checkForUpdate } from "$lib/update";
   import ActivityBar, { type View } from "$lib/ActivityBar.svelte";
   import {
@@ -34,7 +36,7 @@
   import { isSecret } from "$lib/chatContext";
   import Editor, { type Doc } from "$lib/Editor.svelte";
   import { applyEdits } from "$lib/chatEdit";
-  import { loadProvider, loadSettings, prefs, settingsFile } from "$lib/settings.svelte";
+  import { loadProvider, loadSettings, prefs, settingsFile, settingsUi } from "$lib/settings.svelte";
   import SettingsView from "$lib/SettingsView.svelte";
   import FileIcon from "$lib/FileIcon.svelte";
   import { canFormat } from "$lib/format";
@@ -53,6 +55,8 @@
   import TelegramChat from "$lib/TelegramChat.svelte";
   import Resizer from "$lib/Resizer.svelte";
   import Terminal from "$lib/Terminal.svelte";
+  import ImageView, { isImageFile } from "$lib/ImageView.svelte";
+  import SvgPreview, { isSvg } from "$lib/SvgPreview.svelte";
 
   /** A terminal opened as an editor tab. `path` is a key, not a file. */
   interface TermTab {
@@ -84,13 +88,24 @@
     rel: string;
     from: string | null;
     code: string;
+    /** True: the staged changes (HEAD against the index). */
+    staged: boolean;
   }
-  type Tab = Doc | TermTab | GraphTab | SettingsTab | DiffTab;
+  /** An image file, shown as a preview. `path` is the file. */
+  interface ImageTab {
+    kind: "image";
+    path: string;
+    title: string;
+  }
+  type Tab = Doc | TermTab | GraphTab | SettingsTab | DiffTab | ImageTab;
   const isDoc = (tab: Tab): tab is Doc => !("kind" in tab);
   const isDiff = (tab: Tab): tab is DiffTab => "kind" in tab && tab.kind === "diff";
   const isTerm = (tab: Tab): tab is TermTab => "kind" in tab && tab.kind === "terminal";
+  const isPic = (tab: Tab): tab is ImageTab => "kind" in tab && tab.kind === "image";
   /** The last open folder, saved between sessions. */
   const FOLDER_KEY = "workspace.folder";
+  /** The files open when the app closed, restored with the folder. */
+  const TABS_KEY = "workspace.tabs";
   const GRAPH = "git:graph";
   const SETTINGS = "app:settings";
 
@@ -99,6 +114,7 @@
   const docs = $derived(tabs.filter(isDoc));
   const terms = $derived(tabs.filter(isTerm));
   const diffs = $derived(tabs.filter(isDiff));
+  const pics = $derived(tabs.filter(isPic));
   const termViews: Record<string, Terminal> = $state({});
   let termCount = 0;
   let activePath = $state<string | null>(null);
@@ -355,6 +371,8 @@
   const activeTab = $derived(tabs.find((t) => t.path === activePath) ?? null);
   /** The active file; null when no tab, a terminal or the graph is active. */
   const active = $derived(activeTab && isDoc(activeTab) ? activeTab : null);
+  /** The SVG shown live beside the editor; not in the split view, where the room is short. */
+  const svgDoc = $derived(active && isSvg(active.path) && !active.svgHidden && !splitDoc ? active : null);
   const dirty = (tab: Tab) => isDoc(tab) && tab.content !== tab.saved;
   const settingsOpen = $derived(tabs.some((t) => t.path === SETTINGS));
   // The editor stays mounted while another kind of tab is in front, so it keeps the undo history.
@@ -401,7 +419,11 @@
   /** Telegram changed files: refresh the panels and the open tabs without unsaved work. */
   async function syncFromDisk() {
     version++;
-    for (const doc of [...docs]) {
+    const open = [...docs];
+    // The dates first: only the files that changed are read.
+    const times = await fileMtimes(open.map((d) => d.path)).catch(() => open.map(() => null));
+    for (const [i, doc] of open.entries()) {
+      if (times[i] === doc.mtime) continue;
       let file;
       try {
         file = await readFile(doc.path);
@@ -455,6 +477,12 @@
     } finally {
       reloading = false;
     }
+  }
+
+  /** The chat panel sends the user to the providers. */
+  function openProviders() {
+    settingsUi.tab = "providers";
+    openSettings();
   }
 
   function openSettings() {
@@ -662,13 +690,60 @@
     if (found && !root) setRoot(folder);
   }
 
+  let tabsRestored = false;
+
+  // The open files are saved at each change, once the old ones are back.
+  $effect(() => {
+    const files = tabs.filter((t) => isDoc(t) || isPic(t)).map((t) => t.path);
+    const saved = {
+      root,
+      files,
+      active: activePath && files.includes(activePath) ? activePath : null,
+      split: splitPath,
+    };
+    if (tabsRestored) localStorage.setItem(TABS_KEY, JSON.stringify(saved));
+  });
+
+  /** Reopens the files of the last session, if its folder is the one now open. */
+  async function restoreTabs() {
+    try {
+      const raw = localStorage.getItem(TABS_KEY);
+      // Text opened in the meantime stays alone.
+      if (!raw || !prefs.restoreFolder || tabs.length) return;
+      const saved = JSON.parse(raw) as {
+        root: string | null;
+        files: string[];
+        active: string | null;
+        split: string | null;
+      };
+      if ((saved.root ?? null) !== root) return;
+      for (const path of saved.files) await openFile(path, false);
+      if (saved.split) openSplit(saved.split);
+      const last = saved.active ?? saved.files.at(-1);
+      if (last && tabs.some((t) => t.path === last)) activate(last);
+      // A file moved or deleted since then is skipped without a message.
+      error = "";
+    } catch {
+      // A damaged save is ignored: the app starts empty.
+    } finally {
+      tabsRestored = true;
+    }
+  }
+
   async function pickFile() {
     const picked = await open({ title: "Apri file" });
     if (picked) await openFile(picked);
   }
 
-  async function openFile(path: string) {
+  async function openFile(path: string, focus = true) {
     error = "";
+    if (isImageFile(path)) {
+      if (!tabs.some((t) => t.path === path)) {
+        tabs.push({ kind: "image", path, title: baseName(path) });
+      }
+      activate(path, focus);
+      return;
+    }
     if (!tabs.some((d) => d.path === path)) {
       try {
         const { content, mtime } = await readFile(path);
@@ -683,14 +758,14 @@
         return;
       }
     }
-    activate(path);
+    activate(path, focus);
   }
 
-  function activate(path: string) {
+  function activate(path: string, focus = true) {
     activePath = path;
     recent = [path, ...recent.filter((p) => p !== path)];
     if (terms.some((t) => t.path === path)) void tick().then(() => termViews[path]?.focus());
-    else if (docs.some((d) => d.path === path)) void tick().then(() => editor?.focus());
+    else if (focus && docs.some((d) => d.path === path)) void tick().then(() => editor?.focus());
   }
 
   function openGraph() {
@@ -710,17 +785,18 @@
   }
 
   /** Opens the changes of a file in a tab, or shows the one already open. */
-  function openDiff(repo: string, change: Change) {
-    const path = `diff:${repo}|${change.path}`;
+  function openDiff(repo: string, change: Change, staged: boolean) {
+    const path = `diff:${repo}|${staged ? "s" : "u"}|${change.path}`;
     if (!tabs.some((t) => t.path === path)) {
       tabs.push({
         kind: "diff",
         path,
-        title: `${baseName(change.path)} (diff)`,
+        title: `${baseName(change.path)} (${staged ? "stage" : "diff"})`,
         repo,
         rel: change.path,
         from: change.orig_path,
         code: change.code,
+        staged,
       });
     }
     activate(path);
@@ -780,7 +856,12 @@
       if (e !== "CHANGED") {
         error = `Salvataggio fallito: ${e}`;
       } else if (
-        await ask("Il file è cambiato sul disco. Sovrascriverlo?", { kind: "warning" })
+        await ask("Il file è cambiato sul disco. Sovrascriverlo?", {
+          title: "File modificato",
+          kind: "warning",
+          okLabel: "Sovrascrivi",
+          danger: true,
+        })
       ) {
         await save(doc, true);
       }
@@ -791,7 +872,12 @@
   async function close(tab: Tab) {
     if (
       dirty(tab) &&
-      !(await ask(`Chiudere ${baseName(tab.path)} senza salvare?`, { kind: "warning" }))
+      !(await ask(`Chiudere ${baseName(tab.path)} senza salvare?`, {
+          title: "Modifiche non salvate",
+          kind: "warning",
+          okLabel: "Chiudi",
+          danger: true,
+        }))
     ) {
       return;
     }
@@ -819,6 +905,7 @@
     splitEditor?.rename(map);
     if (splitPath) splitPath = map(splitPath);
     for (const doc of docs) doc.path = map(doc.path);
+    for (const pic of pics) pic.path = map(pic.path);
     if (activePath) activePath = map(activePath);
     recent = recent.map(map);
     closed.splice(0, closed.length, ...closed.map(map));
@@ -828,7 +915,12 @@
     const inside = () => docs.filter((d) => within(d.path, path));
     const lost = inside().some(dirty) ? " Le modifiche non salvate andranno perse." : "";
     const what = isDir ? `la cartella ${baseName(path)} e il suo contenuto` : baseName(path);
-    if (!(await ask(`Spostare ${what} nel Cestino?${lost}`, { kind: "warning" }))) return;
+    if (!(await ask(`Spostare ${what} nel Cestino?${lost}`, {
+        title: "Elimina",
+        kind: "warning",
+        okLabel: "Sposta nel Cestino",
+        danger: true,
+      }))) return;
     try {
       await deletePath(path);
     } catch (e) {
@@ -837,6 +929,7 @@
     }
     // An open tab would bring the file back at the next save.
     for (const doc of inside()) removeTab(doc);
+    for (const pic of pics.filter((p) => within(p.path, path))) removeTab(pic);
     version++;
   }
 
@@ -1036,6 +1129,13 @@
   function keydown(event: KeyboardEvent) {
     const name = chord(event);
     if (!name) return;
+    // Only for SVG: elsewhere Ctrl+Shift+V keeps its meaning (paste in the terminal).
+    if (!pending && name === "ctrl+shift+v" && active && isSvg(active.path) && !splitDoc) {
+      event.preventDefault();
+      event.stopPropagation();
+      active.svgHidden = !active.svgHidden;
+      return;
+    }
     // Only for Markdown: elsewhere Ctrl+Shift+V keeps its meaning (paste in the terminal).
     if (!pending && name === "ctrl+shift+v" && active && isMarkdown(active.path)) {
       event.preventDefault();
@@ -1062,11 +1162,15 @@
   }
 
   onMount(() => {
+    // The menu of the webview would give away what the app is: only its own menus open.
+    // The handlers of the menus run before this one and ask for their menu themselves.
+    const noNativeMenu = (event: MouseEvent) => event.preventDefault();
+    window.addEventListener("contextmenu", noNativeMenu);
     void loadSettings().then(() => {
       chatHidden = !prefs.chatAtStartup;
       // A development build must not replace itself.
       if (prefs.checkUpdates && !import.meta.env.DEV) void checkForUpdate(() => docs.some(dirty));
-      return restoreFolder();
+      return restoreFolder().then(restoreTabs);
     });
     void loadProvider();
     const poll = setInterval(() => void reloadChanged(), 1500);
@@ -1088,12 +1192,18 @@
     const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
       if (
         docs.some(dirty) &&
-        !(await ask("Ci sono file non salvati. Uscire comunque?", { kind: "warning" }))
+        !(await ask("Ci sono file non salvati. Uscire comunque?", {
+          title: "Modifiche non salvate",
+          kind: "warning",
+          okLabel: "Esci",
+          danger: true,
+        }))
       ) {
         event.preventDefault();
       }
     });
     return () => {
+      window.removeEventListener("contextmenu", noNativeMenu);
       clearInterval(poll);
       for (const listener of [unlisten, unlistenDrop, ...listeners]) void listener.then((stop) => stop());
     };
@@ -1143,16 +1253,8 @@
     <header>
       <span class="title">{titles[sidebar]}</span>
       <div class="header-actions">
-        {#if root && sidebar === "files"}
-          <button class="icon-btn" title="Nuovo file" onclick={() => newItem(false)}>
-            <Icon name="file-plus" size={15} />
-          </button>
-          <button class="icon-btn" title="Nuova cartella" onclick={() => newItem(true)}>
-            <Icon name="plus" size={15} />
-          </button>
-        {/if}
         <button class="icon-btn" title="Apri cartella (Ctrl+K Ctrl+O)" onclick={openFolder}>
-          <Icon name="folder-plus" size={15} />
+          <Icon name="folder-open" size={15} />
         </button>
       </div>
     </header>
@@ -1169,7 +1271,7 @@
           <strong>Nessuna cartella aperta</strong>
           <span class="muted">Apri una cartella per esplorare i file, cercare e usare Git.</span>
           <button class="btn primary" onclick={openFolder}>
-            <Icon name="folder-plus" size={14} stroke={2} /> Apri cartella
+            <Icon name="folder-open" size={14} stroke={2} /> Apri cartella
           </button>
         </div>
       {:else}
@@ -1177,7 +1279,15 @@
           <div hidden={sidebar !== "files"}>
             <div class="root" title={root}>
               <Icon name="chevron" size={12} stroke={2} />
-              <span>{baseName(root)}</span>
+              <span class="root-name">{baseName(root)}</span>
+              <div class="root-actions">
+                <button class="icon-btn" title="Nuovo file" onclick={() => newItem(false)}>
+                  <Icon name="file-plus" size={15} />
+                </button>
+                <button class="icon-btn" title="Nuova cartella" onclick={() => newItem(true)}>
+                  <Icon name="folder-plus" size={15} />
+                </button>
+              </div>
             </div>
             <Explorer
               bind:this={explorer}
@@ -1210,10 +1320,12 @@
                 oncount={(count) => (changes = count)}
                 onbranch={(name) => (branch = name)}
                 onchanged={() => void syncFromDisk()}
+                onindex={() => version++}
                 onbeforeswitch={confirmSwitch}
                 ongraph={openGraph}
                 ondiff={openDiff}
                 diffPath={activeTab && isDiff(activeTab) ? activeTab.rel : null}
+                diffStaged={activeTab && isDiff(activeTab) ? activeTab.staged : false}
               />
             </div>
           {/if}
@@ -1252,8 +1364,13 @@
                 <span class="tab-name">Impostazioni</span>
               </button>
             {:else if isDiff(tab)}
-              <button class="tab-main" title="{tab.rel} — differenze con HEAD" onclick={() => activate(tab.path)}>
+              <button class="tab-main" title={tab.staged ? `${tab.rel} — modifiche in stage (HEAD e indice)` : `${tab.rel} — modifiche non in stage (indice e albero di lavoro)`} onclick={() => activate(tab.path)}>
                 <Icon name="git" size={15} />
+                <span class="tab-name">{tab.title}</span>
+              </button>
+            {:else if isPic(tab)}
+              <button class="tab-main" title={tab.path} onclick={() => activate(tab.path)}>
+                <FileIcon name={baseName(tab.path)} size={15} />
                 <span class="tab-name">{tab.title}</span>
               </button>
             {:else if isTerm(tab)}
@@ -1326,6 +1443,17 @@
               <span class="crumb">{crumb}</span>
             {/if}
           {/each}
+          {#if isSvg(doc0.path) && !splitDoc}
+            {@const doc = doc0}
+            <div class="modes" role="group" aria-label="Anteprima SVG">
+              <button
+                class:on={!doc.svgHidden}
+                aria-pressed={!doc.svgHidden}
+                title="Mostra o nascondi l'anteprima dal vivo (Ctrl+Shift+V)"
+                onclick={() => (doc.svgHidden = !doc.svgHidden)}>Anteprima</button
+              >
+            </div>
+          {/if}
           {#if isMarkdown(doc0.path)}
             {@const doc = doc0}
             <div class="modes" role="group" aria-label="Modalità Markdown">
@@ -1377,10 +1505,21 @@
             path={diff.rel}
             from={diff.from}
             code={diff.code}
+            staged={diff.staged}
             {version}
             live={liveText(diff.repo, diff.rel)}
             onopen={openFile}
+            onstaged={() => version++}
+            onreverted={() => {
+              version++;
+              void syncFromDisk();
+            }}
           />
+        </div>
+      {/each}
+      {#each pics as pic (pic.path)}
+        <div class="file" hidden={pic.path !== activePath}>
+          <ImageView path={pic.path} {version} />
         </div>
       {/each}
       {#if editorDoc}
@@ -1404,6 +1543,15 @@
               <div class="pane-body">
                 <Editor bind:this={splitEditor} doc={splitDoc} open={docs.map((d) => d.path)} />
               </div>
+            </div>
+          {/if}
+          {#if svgDoc}
+            <div class="pane preview">
+              <SvgPreview
+                text={svgDoc.content}
+                name={baseName(svgDoc.path)}
+                onclose={() => (svgDoc.svgHidden = true)}
+              />
             </div>
           {/if}
         </div>
@@ -1433,7 +1581,7 @@
             <h1>Text Editor</h1>
             <div class="start">
               <button class="link" onclick={openFolder}>
-                <Icon name="folder-plus" size={15} /> Apri cartella…
+                <Icon name="folder-open" size={15} /> Apri cartella…
               </button>
               <button class="link" onclick={pickFile}>
                 <Icon name="file" size={15} /> Apri file…
@@ -1500,7 +1648,7 @@
       label="Larghezza dell'assistente"
     />
     {#if prefs.ai}
-      <ChatPanel file={active} {docs} {root} onedit={applyAiEdit} onsettings={openSettings} />
+      <ChatPanel file={active} {docs} {root} onedit={applyAiEdit} onsettings={openProviders} />
     {/if}
   </aside>
 
@@ -1509,6 +1657,7 @@
   {/if}
 
   <ContextMenu bind:this={tabMenu} />
+  <Dialog />
 
   <footer class="status">
     <div class="group">
@@ -1657,6 +1806,18 @@
     font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;
+  }
+  .root-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .root-actions {
+    display: flex;
+    gap: 2px;
+    flex-shrink: 0;
   }
   .root :global(svg) {
     transform: rotate(90deg);

@@ -65,6 +65,21 @@ pub fn read_file(path: String) -> Result<FileContent, String> {
     })
 }
 
+const MAX_IMAGE_SIZE: u64 = 30 * 1024 * 1024;
+
+/// The bytes of an image file, for the preview. Sent raw, not as a list of numbers.
+#[tauri::command]
+pub fn read_image(path: String) -> Result<tauri::ipc::Response, String> {
+    let path = Path::new(&path);
+    let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_IMAGE_SIZE {
+        return Err("Immagine troppo grande (limite 30 MB).".into());
+    }
+    fs::read(path)
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string())
+}
+
 /// Modification times, to notice files changed by other programs. None when missing.
 #[tauri::command]
 pub fn file_mtimes(paths: Vec<String>) -> Vec<Option<u64>> {
@@ -227,6 +242,26 @@ pub fn duplicate_file(path: String) -> Result<String, String> {
     };
     fs::copy(from, &to).map_err(|e| e.to_string())?;
     Ok(text(&to))
+}
+
+/// Opens Windows Explorer with the file or folder selected.
+#[tauri::command]
+pub fn reveal_path(path: String) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    let path = Path::new(&path);
+    require_exists(path)?;
+    if !path.is_absolute() {
+        return Err("Percorso non valido.".into());
+    }
+    // Explorer wants backslashes and the whole `/select,"..."` as one argument.
+    let target = path.to_string_lossy().replace('/', "\\");
+    // Explorer exits with 1 even when it works, so only the start counts.
+    std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{target}\""))
+        .spawn()
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// Moves a file or folder to the Recycle Bin. Windows asks first if it can only delete it for good.

@@ -39,6 +39,7 @@ import {
   highlightSelectionMatches,
   openSearchPanel,
   searchKeymap,
+  searchPanelOpen,
   selectMatches,
   selectNextOccurrence,
   selectSelectionMatches,
@@ -199,6 +200,15 @@ const COUNT_LIMIT = 1000;
 const matchCount = ViewPlugin.fromClass(
   class {
     update(update: ViewUpdate) {
+      // Counting walks up to 1000 matches: only when the panel is open and the text,
+      // the selection or the query has changed, not at every scroll or focus.
+      if (!searchPanelOpen(update.state)) return;
+      const changed =
+        update.docChanged ||
+        update.selectionSet ||
+        !searchPanelOpen(update.startState) ||
+        getSearchQuery(update.state) !== getSearchQuery(update.startState);
+      if (!changed && update.view.dom.querySelector(".cm-match-count")) return;
       // An existing label changes at once; a panel just opened is drawn after this update.
       const shown = update.view.dom.querySelector(".cm-match-count");
       if (shown) {

@@ -2,6 +2,8 @@
   import {
     gitBranches,
     gitCommit,
+    gitStage,
+    gitUnstagePaths,
     gitCreateBranch,
     gitSwitch,
     gitInit,
@@ -23,10 +25,12 @@
     oncount,
     onbranch,
     onchanged,
+    onindex,
     onbeforeswitch,
     ongraph,
     ondiff,
     diffPath = null,
+    diffStaged = false,
   }: {
     root: string;
     version: number;
@@ -35,29 +39,43 @@
     onbranch?: (branch: string | null) => void;
     /** Files or history changed: the explorer, the tabs and the graph must reload. */
     onchanged?: () => void;
+    /** Files went into or out of the index: the open diffs must mark their lines again. */
+    onindex?: () => void;
     /** Asked before changing branch; false cancels. */
     onbeforeswitch?: () => Promise<boolean>;
     ongraph?: () => void;
     /** Opens the changes of a file in the editor, side by side. */
-    ondiff?: (repo: string, change: Change) => void;
+    ondiff?: (repo: string, change: Change, staged: boolean) => void;
     /** Path of the change whose diff is in front. */
     diffPath?: string | null;
+    /** True when that diff is the one of the staged changes. */
+    diffStaged?: boolean;
   } = $props();
 
   let status = $state<GitStatus | null>(null);
   let loaded = $state(false);
-  let excluded = $state<string[]>([]);
   let collapsed = $state<string[]>([]);
   let message = $state("");
   let error = $state("");
   let busy = $state(false);
   /** Operation in progress, shown while busy. */
   let running = $state("");
+  /** Why the last reading of the status failed; it goes away at the next good one. */
+  let loadError = $state("");
+  const shownError = $derived(error || loadError);
+  let reading = 0;
+
   async function refresh() {
+    const mine = ++reading;
     try {
-      status = await gitStatus(root);
+      const next = await gitStatus(root);
+      // An older reading that ends late must not replace a newer one.
+      if (mine !== reading) return;
+      status = next;
+      loadError = "";
     } catch (e) {
-      error = String(e);
+      if (mine !== reading) return;
+      loadError = String(e);
     }
     loaded = true;
   }
@@ -71,6 +89,9 @@
   $effect(() => oncount(status?.changes.length ?? 0));
   $effect(() => onbranch?.(status?.branch ?? null));
 
+  /** Porcelain codes of the files with a merge conflict. */
+  const CONFLICTS = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
+
   const labels: Record<string, [string, string, string]> = {
     M: ["M", "modified", "Modificato"],
     A: ["A", "added", "Aggiunto"],
@@ -83,26 +104,38 @@
 
   /** Letter, colour class and description of a porcelain status code. */
   function badge(code: string) {
-    const key = code.trim()[0] ?? "M";
+    const key = CONFLICTS.has(code) ? "U" : (code.trim()[0] ?? "M");
     return labels[key] ?? [code.trim(), "modified", code];
   }
 
-  const tree = $derived(changeTree(status?.changes ?? []));
-  const selected = $derived(status?.changes.filter((c) => !excluded.includes(c.path)) ?? []);
+  /** True when the index differs from HEAD for the file. */
+  const inIndex = (c: Change) => !CONFLICTS.has(c.code) && "MARCD".includes(c.code[0]);
+  /** True when the working copy differs from the index, or the file is new or in conflict. */
+  const inTree = (c: Change) => c.code === "??" || CONFLICTS.has(c.code) || c.code[1] !== " ";
+  const stagedChanges = $derived(status?.changes.filter(inIndex) ?? []);
+  const unstagedChanges = $derived(status?.changes.filter(inTree) ?? []);
+  const stagedTree = $derived(changeTree(stagedChanges));
+  const unstagedTree = $derived(changeTree(unstagedChanges));
 
-  function toggle(path: string) {
-    excluded = excluded.includes(path)
-      ? excluded.filter((p) => p !== path)
-      : [...excluded, path];
-  }
+  /** The code to show for a file in a section: what the index or the working copy has. */
+  const sideCode = (c: Change, staged: boolean) =>
+    c.code === "??" || CONFLICTS.has(c.code) ? c.code : staged ? `${c.code[0]} ` : ` ${c.code[1]}`;
 
-  /** A folder checkbox includes or excludes every change inside it. */
-  function toggleFolder(changes: Change[]) {
-    const paths = changes.map((c) => c.path);
-    const allIn = paths.every((p) => !excluded.includes(p));
-    excluded = allIn
-      ? [...new Set([...excluded, ...paths])]
-      : excluded.filter((p) => !paths.includes(p));
+  const pathsOf = (changes: Change[]) =>
+    changes.flatMap((c) => (c.orig_path ? [c.path, c.orig_path] : [c.path]));
+
+  /** Puts files in the index, or takes them out. */
+  function move(changes: Change[], toIndex: boolean) {
+    if (!status || !changes.length) return;
+    const repo = status.root;
+    const paths = pathsOf(changes);
+    return run(
+      toIndex ? "Stage in corso…" : "Rimozione dallo stage…",
+      async () => {
+        await (toIndex ? gitStage(repo, paths) : gitUnstagePaths(repo, paths));
+        onindex?.();
+      },
+    );
   }
 
   function toggleCollapse(path: string) {
@@ -152,16 +185,15 @@
     await run("Creazione del branch…", () => gitCreateBranch(repo, name, null), true);
   }
 
-  function showDiff(change: Change) {
-    if (status) ondiff?.(status.root, change);
+  function showDiff(change: Change, staged: boolean) {
+    if (status) ondiff?.(status.root, change, staged);
   }
 
   function commit() {
     if (!status) return;
     const repo = status.root;
-    const paths = selected.flatMap((c) => (c.orig_path ? [c.path, c.orig_path] : [c.path]));
     return run("Commit in corso…", async () => {
-      await gitCommit(repo, paths, message);
+      await gitCommit(repo, message);
       message = "";
     }, true);
   }
@@ -187,58 +219,71 @@
   const push = () => status && run("Push in corso…", () => gitPush(status!.root), true);
   const pull = () => status && run("Pull in corso…", () => gitPull(status!.root), true);
 
-  /** Sets the "some selected" state, which exists only as a DOM property. */
-  function indeterminate(el: HTMLInputElement, value: boolean) {
-    el.indeterminate = value;
-    return { update: (next: boolean) => (el.indeterminate = next) };
-  }
 </script>
 
-{#snippet node(item: ChangeNode, depth: number)}
+{#snippet node(item: ChangeNode, depth: number, staged: boolean)}
   {#if item.kind === "dir"}
-    {@const open = !collapsed.includes(item.path)}
-    {@const inCount = item.changes.filter((c) => !excluded.includes(c.path)).length}
-    <div class="row" style:padding-left="{depth * 24 + 6}px" style:background-size="{depth * 24}px 100%">
-      <button class="path" title={item.path} onclick={() => toggleCollapse(item.path)}>
+    {@const key = `${staged ? "s" : "u"}:${item.path}`}
+    {@const open = !collapsed.includes(key)}
+    <div
+      class="row"
+      style:padding-left="{depth * 24 + 6}px"
+      style:background-size="{depth * 24}px 100%"
+    >
+      <button
+        class="path"
+        title={open ? "Chiudi la cartella" : "Apri la cartella"}
+        aria-label="{open ? 'Chiudi' : 'Apri'} la cartella {item.path}"
+        aria-expanded={open}
+        onclick={() => toggleCollapse(key)}
+      >
         <span class="chevron" class:open><Icon name="chevron" size={12} stroke={2} /></span>
         <FileIcon name={item.name} dir {open} />
         <span class="name">{item.name}</span>
       </button>
-      <input
-        type="checkbox"
-        checked={inCount === item.changes.length}
-        use:indeterminate={inCount > 0 && inCount < item.changes.length}
-        onchange={() => toggleFolder(item.changes)}
-        aria-label="Includi la cartella {item.path}"
-      />
+      <button
+        class="act"
+        title={staged ? "Rimuovi tutta la cartella dallo stage" : "Metti in stage tutta la cartella"}
+        aria-label="{staged ? 'Rimuovi dallo stage' : 'Metti in stage'} {item.path}"
+        disabled={busy}
+        onclick={() => move(item.changes, !staged)}
+      >
+        <Icon name={staged ? "minus" : "plus"} size={14} stroke={2} />
+      </button>
       <span class="code"></span>
     </div>
     {#if open}
       {#each item.children as child (child.kind === "dir" ? `d:${child.path}` : `f:${child.change.path}`)}
-        {@render node(child, depth + 1)}
+        {@render node(child, depth + 1, staged)}
       {/each}
     {/if}
   {:else}
     {@const change = item.change}
-    {@const [letter, kind, label] = badge(change.code)}
+    {@const [letter, kind, label] = badge(sideCode(change, staged))}
     <div
       class="row"
-      class:excluded={excluded.includes(change.path)}
-      class:active={diffPath === change.path}
+      class:active={diffPath === change.path && diffStaged === staged}
       style:padding-left="{depth * 24 + 6}px"
       style:background-size="{depth * 24}px 100%"
     >
-      <button class="path" title="{change.path} — mostra le differenze" onclick={() => showDiff(change)}>
+      <button
+        class="path"
+        title="{change.path} — {staged ? 'mostra le modifiche in stage' : 'mostra le modifiche non in stage'}"
+        onclick={() => showDiff(change, staged)}
+      >
         <span class="chevron"></span>
         <FileIcon name={item.name} />
         <span class="name {kind}" class:struck={kind === "deleted"}>{item.name}</span>
       </button>
-      <input
-        type="checkbox"
-        checked={!excluded.includes(change.path)}
-        onchange={() => toggle(change.path)}
-        aria-label="Includi {change.path}"
-      />
+      <button
+        class="act"
+        title={staged ? "Rimuovi dallo stage" : "Metti in stage"}
+        aria-label="{staged ? 'Rimuovi dallo stage' : 'Metti in stage'} {change.path}"
+        disabled={busy}
+        onclick={() => move([change], !staged)}
+      >
+        <Icon name={staged ? "minus" : "plus"} size={14} stroke={2} />
+      </button>
       <span class="code {kind}" title={label}>{letter}</span>
     </div>
   {/if}
@@ -298,35 +343,74 @@
         placeholder="Messaggio di commit"
         bind:value={message}
         onkeydown={(event) => {
-          if (event.ctrlKey && event.key === "Enter" && !busy && message.trim() && selected.length) {
+          if (event.ctrlKey && event.key === "Enter" && !busy && message.trim() && stagedChanges.length) {
             commit();
           }
         }}></textarea>
       <button
         class="btn primary commit"
-        disabled={busy || !message.trim() || !selected.length}
+        disabled={busy || !message.trim() || !stagedChanges.length}
         onclick={commit}
       >
         <Icon name="check" size={14} stroke={2.2} />
-        Commit{selected.length ? ` di ${selected.length} file` : ""}
+        Commit{stagedChanges.length ? ` di ${stagedChanges.length} file` : ""}
         <kbd>Ctrl+Invio</kbd>
       </button>
     </div>
+    {#if stagedChanges.length}
+      <div class="section">
+        <span>In stage</span>
+        <span class="head-actions">
+          <button
+            class="act shown"
+            title="Rimuovi tutto dallo stage"
+            aria-label="Rimuovi tutto dallo stage"
+            disabled={busy}
+            onclick={() => move(stagedChanges, false)}
+          >
+            <Icon name="minus" size={14} stroke={2} />
+          </button>
+          <span class="count">{stagedChanges.length}</span>
+        </span>
+      </div>
+      <div class="list">
+        {#each stagedTree as item (item.kind === "dir" ? `d:${item.path}` : `f:${item.change.path}`)}
+          {@render node(item, 0, true)}
+        {/each}
+      </div>
+    {/if}
     <div class="section">
       <span>Modifiche</span>
-      <span class="count">{status.changes.length}</span>
+      <span class="head-actions">
+        {#if unstagedChanges.length}
+          <button
+            class="act shown"
+            title="Metti in stage tutto"
+            aria-label="Metti in stage tutto"
+            disabled={busy}
+            onclick={() => move(unstagedChanges, true)}
+          >
+            <Icon name="plus" size={14} stroke={2} />
+          </button>
+        {/if}
+        <span class="count">{unstagedChanges.length}</span>
+      </span>
     </div>
     <div class="list">
-      {#each tree as item (item.kind === "dir" ? `d:${item.path}` : `f:${item.change.path}`)}
-        {@render node(item, 0)}
+      {#each unstagedTree as item (item.kind === "dir" ? `d:${item.path}` : `f:${item.change.path}`)}
+        {@render node(item, 0, false)}
       {:else}
         <div class="empty">
           <Icon name="check" size={28} stroke={1.3} />
-          <span>Nessuna modifica. L'albero di lavoro è pulito.</span>
+          <span>
+            {stagedChanges.length
+              ? "Tutte le modifiche sono in stage."
+              : "Nessuna modifica. L'albero di lavoro è pulito."}
+          </span>
         </div>
       {/each}
     </div>
-  {:else if loaded && !error}
+  {:else if loaded && !shownError}
     <div class="empty">
       <Icon name="git" size={30} stroke={1.2} />
       <span>La cartella non è un repository Git.</span>
@@ -336,7 +420,7 @@
       </button>
     </div>
   {/if}
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if shownError}<div class="error">{shownError}</div>{/if}
 </div>
 
 <ContextMenu bind:this={branchMenu} />
@@ -473,8 +557,30 @@
     background-color: var(--accent-soft);
     color: var(--text);
   }
-  .row.excluded .path {
-    opacity: 0.45;
+  /* The + or − of a row shows when the pointer is over it. */
+  .act {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    border-radius: var(--radius);
+    color: var(--muted);
+    opacity: 0;
+  }
+  .row:hover .act,
+  .act:focus-visible,
+  .act.shown {
+    opacity: 1;
+  }
+  .act:hover:not(:disabled) {
+    background: var(--bg-5);
+    color: var(--text);
+  }
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .path {
     flex: 1;

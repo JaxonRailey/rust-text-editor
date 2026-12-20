@@ -22,18 +22,19 @@ export type ChangeNode = ChangeFolder | ChangeFile;
 /** Builds the folder tree of the changes, sorted like the file explorer. */
 export function changeTree(changes: Change[]): ChangeNode[] {
   const root: ChangeFolder = { kind: "dir", name: "", path: "", children: [], changes: [] };
+  // Folders by path: a lookup in the children would be slow with many untracked files.
+  const folders = new Map<string, ChangeFolder>([["", root]]);
   for (const change of changes) {
     const parts = change.path.split(/[\\/]/).filter(Boolean);
     let folder = root;
     folder.changes.push(change);
     for (const part of parts.slice(0, -1)) {
       const path = folder.path ? `${folder.path}/${part}` : part;
-      let next = folder.children.find(
-        (n): n is ChangeFolder => n.kind === "dir" && n.name === part,
-      );
+      let next = folders.get(path);
       if (!next) {
         next = { kind: "dir", name: part, path, children: [], changes: [] };
         folder.children.push(next);
+        folders.set(path, next);
       }
       next.changes.push(change);
       folder = next;
