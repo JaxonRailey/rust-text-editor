@@ -604,6 +604,31 @@ pub(crate) fn revert_file(root: &str, path: &str, from: Option<&str>) -> Result<
     Ok(())
 }
 
+/// Throws away the changes in the working copy of some files: a tracked file goes back to what
+/// the index has (what is in the stage stays), a new file is deleted.
+pub(crate) fn discard_paths(root: &str, paths: &[String]) -> Result<(), String> {
+    for name in paths {
+        let relative = Path::new(name);
+        if name.is_empty()
+            || relative.is_absolute()
+            || relative.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("Percorso non valido.".into());
+        }
+    }
+    for name in paths {
+        if git(root, &["ls-files", "--error-unmatch", "--", name]).is_ok() {
+            git(root, &["restore", "--worktree", "--", name])?;
+        } else {
+            let file = Path::new(root).join(name);
+            if file.is_file() {
+                std::fs::remove_file(file).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn init(dir: &str) -> Result<(), String> {
     git(dir, &["init", "-q"])?;
     Ok(())
@@ -865,6 +890,11 @@ pub async fn git_revert_lines(
 #[tauri::command]
 pub async fn git_revert_file(root: String, path: String, from: Option<String>) -> Result<(), String> {
     blocking(move || revert_file(&root, &path, from.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn git_discard(root: String, paths: Vec<String>) -> Result<(), String> {
+    blocking(move || discard_paths(&root, &paths)).await
 }
 
 #[tauri::command]
@@ -1212,6 +1242,32 @@ mod tests {
         // The working copy is untouched, and the line is back among the unstaged ones.
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "1\nB\n3\nD\n5\n");
         assert_eq!(path_code(&root, "a.txt").unwrap().as_deref(), Some("MM"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discards_the_working_copy_and_keeps_the_stage() {
+        let (dir, root) = repo("discard");
+        std::fs::write(dir.join("a.txt"), "1\n2\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+        commit_files(&root, &["a.txt".into(), "b.txt".into()], "base");
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+
+        // Staged "ONE", then changed again in the working copy: only the second change goes.
+        std::fs::write(dir.join("a.txt"), "ONE\n2\n").unwrap();
+        stage_paths(&root, &["a.txt".into()]).unwrap();
+        std::fs::write(dir.join("a.txt"), "ONE\nTWO\n").unwrap();
+        // A deleted file comes back; a new file is removed.
+        std::fs::remove_file(dir.join("b.txt")).unwrap();
+        std::fs::write(dir.join("n.txt"), "n\n").unwrap();
+        discard_paths(&root, &["a.txt".into(), "b.txt".into(), "n.txt".into()]).unwrap();
+        assert_eq!(read("a.txt"), "ONE\n2\n");
+        assert_eq!(read("b.txt"), "b\n");
+        assert!(!dir.join("n.txt").exists());
+        let status = status(&root).unwrap().unwrap();
+        assert_eq!(status.changes.len(), 1);
+        assert_eq!(status.changes[0].code, "M ");
+        assert!(discard_paths(&root, &["../x".into()]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

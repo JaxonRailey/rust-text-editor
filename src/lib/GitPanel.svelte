@@ -2,6 +2,7 @@
   import {
     gitBranches,
     gitCommit,
+    gitDiscard,
     gitStage,
     gitUnstagePaths,
     gitCreateBranch,
@@ -13,6 +14,7 @@
     type Change,
     type GitStatus,
   } from "./api";
+  import { ask } from "./dialogs.svelte";
   import BranchName from "./BranchName.svelte";
   import ContextMenu from "./ContextMenu.svelte";
   import FileIcon from "./FileIcon.svelte";
@@ -138,6 +140,23 @@
     );
   }
 
+  /** Throws away the changes of the working copy, after asking: it cannot be undone. */
+  async function discard(changes: Change[], what: string) {
+    if (!status || !changes.length) return;
+    const repo = status.root;
+    const fresh = changes.filter((c) => c.code === "??").length;
+    const text =
+      `Scartare le modifiche a ${what}? Non si può annullare.` +
+      (fresh ? ` ${fresh === 1 ? "Il file nuovo verrà eliminato" : `I ${fresh} file nuovi verranno eliminati`}.` : "");
+    if (!(await ask(text, { title: "Scarta le modifiche", okLabel: "Scarta", cancelLabel: "Annulla", kind: "warning" }))) return;
+    const paths = changes.map((c) => c.path);
+    await run("Scarto le modifiche…", async () => {
+      await gitDiscard(repo, paths);
+      onchanged?.();
+      onindex?.();
+    });
+  }
+
   function toggleCollapse(path: string) {
     collapsed = collapsed.includes(path)
       ? collapsed.filter((p) => p !== path)
@@ -241,6 +260,17 @@
         <FileIcon name={item.name} dir {open} />
         <span class="name">{item.name}</span>
       </button>
+      {#if !staged}
+        <button
+          class="act danger"
+          title="Scarta le modifiche della cartella"
+          aria-label="Scarta le modifiche di {item.path}"
+          disabled={busy}
+          onclick={() => discard(item.changes, `la cartella ${item.name}`)}
+        >
+          <Icon name="undo" size={14} stroke={2} />
+        </button>
+      {/if}
       <button
         class="act"
         title={staged ? "Rimuovi tutta la cartella dallo stage" : "Metti in stage tutta la cartella"}
@@ -275,6 +305,17 @@
         <FileIcon name={item.name} />
         <span class="name {kind}" class:struck={kind === "deleted"}>{item.name}</span>
       </button>
+      {#if !staged}
+        <button
+          class="act danger"
+          title="Scarta le modifiche"
+          aria-label="Scarta le modifiche di {change.path}"
+          disabled={busy}
+          onclick={() => discard([change], item.name)}
+        >
+          <Icon name="undo" size={14} stroke={2} />
+        </button>
+      {/if}
       <button
         class="act"
         title={staged ? "Rimuovi dallo stage" : "Metti in stage"}
@@ -383,6 +424,15 @@
       <span>Modifiche</span>
       <span class="head-actions">
         {#if unstagedChanges.length}
+          <button
+            class="act shown danger"
+            title="Scarta tutte le modifiche"
+            aria-label="Scarta tutte le modifiche"
+            disabled={busy}
+            onclick={() => discard(unstagedChanges, "tutti i file")}
+          >
+            <Icon name="undo" size={14} stroke={2} />
+          </button>
           <button
             class="act shown"
             title="Metti in stage tutto"
@@ -576,6 +626,10 @@
   .act:hover:not(:disabled) {
     background: var(--bg-5);
     color: var(--text);
+  }
+  .act.danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--red) 16%, transparent);
+    color: var(--red);
   }
   .head-actions {
     display: flex;

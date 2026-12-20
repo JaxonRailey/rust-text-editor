@@ -6,13 +6,28 @@
     chatCancel,
     chatSend,
     folderFiles,
+    listCommands,
     readContext,
     telegramAiReply,
+    type ChatCommand,
     type ChatMessage,
   } from "./api";
+  import {
+    atWord,
+    expandCommands,
+    findPills,
+    matchCommands,
+    matchPaths,
+    pathChoices,
+    slashWord,
+    splitPills,
+    summary,
+    type PathChoice,
+  } from "./chatCommands";
   import { buildContext } from "./chatContext";
   import { byFile, parseAnswer, type Edit } from "./chatEdit";
   import Dropdown from "./Dropdown.svelte";
+  import FileIcon from "./FileIcon.svelte";
   import Icon from "./Icon.svelte";
   import { onLanguageLoaded, renderMarkdown } from "./markdown";
   import {
@@ -54,6 +69,83 @@
   let input = $state("");
   // What went with a question, by its position in `messages`.
   let sent = $state<Record<number, string>>({});
+  // What the user typed when a question used commands, by its position in `messages`.
+  // The message itself holds the commands' text, which is what the model receives.
+  let typed = $state<Record<number, string>>({});
+  // The commands of the project, read each time the "/" menu opens.
+  let commands = $state<ChatCommand[]>([]);
+  let caret = $state(0);
+  let active = $state(0);
+  // The menu was closed with Esc and stays closed until the "/" word changes.
+  let dismissed = $state(false);
+  const word = $derived(slashWord(input, caret));
+  const choices = $derived(word ? matchCommands(commands, word.query) : []);
+  const menu = $derived(
+    !!word && !dismissed && (choices.length > 0 || (!word.query && !commands.length)),
+  );
+  const slashing = $derived(word !== null);
+  $effect(() => {
+    if (!slashing) {
+      dismissed = false;
+      return;
+    }
+    const folder = root;
+    if (!folder) return void (commands = []);
+    listCommands(folder).then(
+      (found) => (commands = found),
+      () => (commands = []),
+    );
+  });
+  // The files and folders offered after an "@", read each time the "@" menu opens.
+  let projectPaths = $state<PathChoice[]>([]);
+  const atw = $derived(slashing ? null : atWord(input, caret));
+  const files = $derived(atw ? matchPaths(projectPaths, atw.query) : []);
+  const atMenu = $derived(!!atw && !dismissed && files.length > 0);
+  $effect(() => {
+    if (!atw) return;
+    const folder = root;
+    if (!folder) return void (projectPaths = []);
+    folderFiles(folder).then(
+      (found) => (projectPaths = pathChoices(found.map((f) => f.relative))),
+      () => (projectPaths = []),
+    );
+  });
+  // One list for the open menu: commands after a "/", files and folders after an "@".
+  const count = $derived(atMenu ? files.length : choices.length);
+  const open = $derived(menu || atMenu);
+  // The row under the caret keys stays in view when the list scrolls.
+  $effect(() => {
+    void active;
+    if (open) void tick().then(() => document.querySelector(".commands .command.active")?.scrollIntoView({ block: "nearest" }));
+  });
+  // Commands and files named in the text are drawn as pills, so both lists are read as soon
+  // as the text holds a "/" or an "@" word, once for each project.
+  let pillsFor = $state<string | null>(null);
+  $effect(() => {
+    const folder = root;
+    if (!folder || pillsFor === folder || !/(^|\s)[@/]\S/.test(input)) return;
+    pillsFor = folder;
+    listCommands(folder).then((found) => (commands = found), () => {});
+    folderFiles(folder).then(
+      (found) => (projectPaths = pathChoices(found.map((f) => f.relative))),
+      () => {},
+    );
+  });
+  const fileSet = $derived(new Set(projectPaths.filter((p) => !p.dir).map((p) => p.path.toLowerCase())));
+  const pills = $derived(findPills(input, commands, fileSet));
+  const parts = $derived(splitPills(input, pills));
+  let mirror: HTMLDivElement;
+  // The drawn text must wrap where the field wraps: it gives up the width of the field's
+  // scrollbar, when it has one, and follows its scrolling.
+  function syncScroll() {
+    if (!mirror || !field) return;
+    mirror.style.paddingRight = `${14 + field.offsetWidth - field.clientWidth}px`;
+    mirror.scrollTop = field.scrollTop;
+  }
+  $effect(() => {
+    void input;
+    void tick().then(syncScroll);
+  });
   let busy = $state(false);
   let error = $state("");
   const config = $derived(provider.config);
@@ -206,6 +298,7 @@
     dropBuffer();
     messages = [];
     sent = {};
+    typed = {};
     results = {};
     error = "";
   }
@@ -218,9 +311,8 @@
 
   /** Sends the typed question, or the one that came from Telegram (`via` is its id). */
   async function send(question?: string, via?: number) {
-    const text = (question ?? input.trim()).trim();
-    if (!text || busy) return;
-    const history: ChatMessage[] = [...$state.snapshot(messages), { role: "user", content: text }];
+    const written = (question ?? input.trim()).trim();
+    if (!written || busy) return;
     error = "";
     busy = true;
     dropBuffer();
@@ -231,11 +323,21 @@
     // Fixed now: the user may switch tab while the answer arrives.
     const current = file;
     const folder = root;
-    messages = [...history, { role: "assistant", content: "" }];
-    scrollIfFollowing(true);
-    if (via !== undefined) sent[history.length - 1] = "Da Telegram";
     const id = (requestId = Date.now());
     try {
+      // "/name" stands for the file of the same name in .agents/commands.
+      let text = written;
+      if (folder && written.includes("/")) {
+        const expanded = expandCommands(written, await listCommands(folder).catch(() => []));
+        // Stopped, or a new chat, while the commands were being read.
+        if (id !== requestId || !busy) return;
+        if (expanded) text = expanded;
+      }
+      const history: ChatMessage[] = [...$state.snapshot(messages), { role: "user", content: text }];
+      messages = [...history, { role: "assistant", content: "" }];
+      scrollIfFollowing(true);
+      if (text !== written) typed[history.length - 1] = written;
+      if (via !== undefined) sent[history.length - 1] = "Da Telegram";
       const asked = history.filter((m) => m.role === "user").map((m) => m.content);
       const reader = { list: folderFiles, read: readContext };
       const context = await buildContext(current, docs, folder, reader, asked);
@@ -288,7 +390,72 @@
     );
   }
 
+  /** Puts the chosen command in place of the "/word" being typed. */
+  function pick(command: ChatCommand) {
+    if (!word) return;
+    const tail = input.slice(caret);
+    const text = `/${command.name}${tail.startsWith(" ") ? "" : " "}`;
+    input = input.slice(0, word.start) + text + tail;
+    caret = word.start + text.length;
+    void tick().then(() => {
+      field.focus();
+      field.setSelectionRange(caret, caret);
+    });
+  }
+
+  /** Puts the chosen path in place of the "@word": a file ends it, a folder opens its list. */
+  function pickPath(choice: PathChoice) {
+    if (!atw) return;
+    const tail = input.slice(caret);
+    const text = choice.dir ? `@${choice.path}/` : `@${choice.path}${tail.startsWith(" ") ? "" : " "}`;
+    input = input.slice(0, atw.start) + text + tail;
+    caret = atw.start + text.length;
+    active = 0;
+    void tick().then(() => {
+      field.focus();
+      field.setSelectionRange(caret, caret);
+    });
+  }
+
+  function moveCaret() {
+    caret = field.selectionStart;
+  }
+
   function keydown(event: KeyboardEvent) {
+    // A pill goes whole: Backspace right after it, Delete right before it.
+    if ((event.key === "Backspace" || event.key === "Delete") && !event.isComposing) {
+      const at = field.selectionStart;
+      if (at === field.selectionEnd) {
+        const hit = pills.find((p) => (event.key === "Backspace" ? p.end === at : p.start === at));
+        if (hit) {
+          event.preventDefault();
+          input = input.slice(0, hit.start) + input.slice(hit.end);
+          caret = hit.start;
+          void tick().then(() => field.setSelectionRange(caret, caret));
+          return;
+        }
+      }
+    }
+    if (open && count) {
+      const last = count - 1;
+      const at = Math.min(active, last);
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        active = event.key === "ArrowDown" ? (at === last ? 0 : at + 1) : at === 0 ? last : at - 1;
+        return;
+      }
+      if ((event.key === "Enter" && !event.shiftKey && !event.isComposing) || event.key === "Tab") {
+        event.preventDefault();
+        if (atMenu) pickPath(files[at]);
+        else pick(choices[at]);
+        return;
+      }
+    }
+    if (open && event.key === "Escape") {
+      event.preventDefault();
+      dismissed = true;
+      return;
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       void send();
@@ -297,10 +464,10 @@
       void stop();
     } else if (event.key === "ArrowUp" && !input) {
       // Brings back the last question, to correct or repeat it.
-      const last = messages.findLast((m) => m.role === "user");
-      if (!last) return;
+      const at = messages.findLastIndex((m) => m.role === "user");
+      if (at < 0) return;
       event.preventDefault();
-      input = last.content;
+      input = typed[at] ?? messages[at].content;
     }
   }
 
@@ -337,7 +504,7 @@
   <div class="messages" bind:this={list} onclick={clickMessages} onauxclick={blockLinks}>
     {#each messages as message, i}
       {#if message.role === "user"}
-        <div class="message user">{message.content}</div>
+        <div class="message user">{typed[i] ?? message.content}</div>
         {#if sent[i]}<div class="sent">{sent[i]}</div>{/if}
       {:else}
         <div class="message assistant">
@@ -370,6 +537,55 @@
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="composer" class:busy onmousedown={focusField}>
+    {#if atMenu}
+      <div class="commands" role="listbox" aria-label="File e cartelle">
+        {#each files as choice, n (choice.path + (choice.dir ? "/" : ""))}
+          {@const at = choice.path.lastIndexOf("/")}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <div
+            class="command"
+            class:active={n === Math.min(active, files.length - 1)}
+            role="option"
+            tabindex="-1"
+            aria-selected={n === Math.min(active, files.length - 1)}
+            onmousedown={(e) => {
+              e.preventDefault();
+              pickPath(choice);
+            }}
+            onmousemove={() => (active = n)}
+          >
+            <FileIcon name={choice.path.slice(at + 1)} dir={choice.dir} size={15} />
+            <span class="name">{choice.path.slice(at + 1)}{choice.dir ? "/" : ""}</span>
+            <span class="desc">{at < 0 ? "" : choice.path.slice(0, at)}</span>
+          </div>
+        {/each}
+      </div>
+    {:else if menu}
+      <div class="commands" role="listbox" aria-label="Commands">
+        {#each choices as command, n (command.name)}
+          <!-- svelte-ignore a11y_click_events_have_key_events -->
+          <div
+            class="command"
+            class:active={n === Math.min(active, choices.length - 1)}
+            role="option"
+            tabindex="-1"
+            aria-selected={n === Math.min(active, choices.length - 1)}
+            onmousedown={(e) => {
+              e.preventDefault();
+              pick(command);
+            }}
+            onmousemove={() => (active = n)}
+          >
+            <span class="name">/{command.name}</span>
+            <span class="desc">{summary(command)}</span>
+          </div>
+        {:else}
+          <div class="command none">Nessun command: aggiungi file .md in .agents/commands</div>
+        {/each}
+      </div>
+    {/if}
+    <div class="input">
+    <div class="mirror" bind:this={mirror} aria-hidden="true">{#each parts as part}{#if part.kind}<span class="pill pill-{part.kind}">{part.text}</span>{:else}{part.text}{/if}{/each}{input.endsWith("\n") ? " " : ""}</div>
     <textarea
       bind:this={field}
       rows="1"
@@ -377,7 +593,16 @@
       placeholder={messages.length ? "Scrivi un seguito…" : "Chiedi qualcosa sul codice…"}
       bind:value={input}
       onkeydown={keydown}
+      oninput={() => {
+        active = 0;
+        dismissed = false;
+        moveCaret();
+      }}
+      onkeyup={moveCaret}
+      onclick={moveCaret}
+      onscroll={syncScroll}
     ></textarea>
+    </div>
     <div class="bottom">
       <div class="model">
         <Dropdown
@@ -636,6 +861,7 @@
   }
 
   .composer {
+    position: relative;
     flex-shrink: 0;
     margin: 0 12px 12px;
     background: var(--bg-2);
@@ -646,6 +872,49 @@
       border-color var(--fast),
       box-shadow var(--fast);
   }
+  .commands {
+    position: absolute;
+    left: -1px;
+    right: -1px;
+    bottom: calc(100% + 6px);
+    z-index: 5;
+    max-height: 240px;
+    overflow: auto;
+    padding: 4px;
+    border: 1px solid var(--line-3);
+    border-radius: var(--radius-lg);
+    background: var(--bg-2);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+    cursor: default;
+  }
+  .command {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    padding: 5px 8px;
+    border-radius: var(--radius);
+  }
+  .command.active {
+    background: var(--bg-3);
+  }
+  .command {
+    align-items: center;
+  }
+  .command .name {
+    flex-shrink: 0;
+    color: var(--text);
+  }
+  .command .desc {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .command.none {
+    color: var(--muted);
+  }
   .composer:hover {
     border-color: var(--line-3);
   }
@@ -653,7 +922,38 @@
     border-color: var(--accent-line);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
+  .input {
+    position: relative;
+  }
+  /* The text as drawn: the same box as the field, under it, with the pills painted. */
+  .mirror {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    padding: 12px 14px 4px;
+    font: inherit;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    color: var(--text);
+    pointer-events: none;
+  }
+  .mirror .pill {
+    box-decoration-break: clone;
+    border-radius: 6px;
+    box-shadow: 0 0 0 2px var(--accent-soft);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .mirror .pill-file {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--cyan) 16%, transparent);
+    background: color-mix(in srgb, var(--cyan) 16%, transparent);
+    color: var(--cyan);
+  }
   .composer textarea {
+    position: relative;
+    color: transparent;
+    caret-color: var(--text);
     display: block;
     width: 100%;
     resize: none;

@@ -1,4 +1,5 @@
 mod chat;
+mod commands;
 mod config;
 mod context;
 mod files;
@@ -55,7 +56,7 @@ pub fn run() {
             git::git_clone,
             git::git_push,
             git::git_pull,
-            git::git_stage_lines,
+            git::git_stage_lines,
             git::git_index_file,
             git::git_unstage,
             git::git_stage,
@@ -63,10 +64,12 @@ pub fn run() {
             git::git_revert_lines,
             git::git_unstage_lines,
             git::git_revert_file,
+            git::git_discard,
             config::get_config,
             config::save_config,
             config::settings_path,
             config::open_config,
+            commands::list_commands,
             context::folder_files,
             context::read_context,
             remote::project_file,

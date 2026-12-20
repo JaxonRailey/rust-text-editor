@@ -98,19 +98,34 @@
     );
   });
 
-  /** Shows the field for a new file, in the open folder unless told otherwise. */
-  export function newFile(dir = root) {
+  // The row last clicked or focused, or else the file in front: new items go in its folder.
+  let selected = $state<{ path: string; dir: boolean } | null>(null);
+  $effect(() => {
+    if (active && within(active, root)) selected = { path: active, dir: false };
+  });
+  const targetDir = () => {
+    if (!selected) return root;
+    const dir = selected.dir ? selected.path : parent(selected.path);
+    return within(dir, root) ? dir : root;
+  };
+
+  /** Shows the field for a new file, in the folder of the selected row unless told otherwise. */
+  export function newFile(dir = targetDir()) {
     nameError = "";
     editing = { kind: "create", dir, folder: false };
   }
 
-  export function newFolder(dir = root) {
+  export function newFolder(dir = targetDir()) {
     nameError = "";
     editing = { kind: "create", dir, folder: true };
   }
 
   /** Open folders stay open under their new path. */
   function moved(from: string, to: string) {
+    // The selection follows the renamed or moved row.
+    if (selected && within(selected.path, from)) {
+      selected = { ...selected, path: to + selected.path.slice(from.length) };
+    }
     for (const path of [...expanded]) {
       if (!within(path, from)) continue;
       expanded.delete(path);
@@ -262,6 +277,12 @@
     expanded,
     get dropDir() {
       return dropDir;
+    },
+    get selected() {
+      return selected?.path ?? null;
+    },
+    select(entry) {
+      selected = { path: entry.path, dir: entry.is_dir };
     },
     dragStart(event, entry) {
       if (event.button === 0) press = { entry, x: event.clientX, y: event.clientY };

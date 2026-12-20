@@ -15,6 +15,9 @@ export interface Tree {
   readonly expanded: SvelteSet<string>;
   /** Folder under the dragged item, when it can be dropped there. */
   readonly dropDir: string | null;
+  /** Path of the row last clicked or focused: new items are made in its folder. */
+  readonly selected: string | null;
+  select(entry: Entry): void;
   dragStart(event: PointerEvent, entry: Entry): void;
   submit(name: string): void;
   cancel(): void;

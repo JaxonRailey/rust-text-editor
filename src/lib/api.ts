@@ -211,6 +211,10 @@ export const gitRevertLines = (root: string, path: string, ranges: [number, numb
   invoke<void>("git_revert_lines", { root, path, ranges });
 
 /** Puts a file back as it is at HEAD; `from` is the old name of a renamed file. */
+/** Throws away the changes of some files that are not in the stage. */
+export const gitDiscard = (root: string, paths: string[]) =>
+  invoke<void>("git_discard", { root, paths });
+
 export const gitRevertFile = (root: string, path: string, from: string | null) =>
   invoke<void>("git_revert_file", { root, path, from });
 
@@ -260,6 +264,15 @@ export const folderFiles = (root: string) =>
 /** The content of the named files; `skipped` are those too large or not text. */
 export const readContext = (root: string, relatives: string[]) =>
   invoke<{ files: ContextFile[]; skipped: string[] }>("read_context", { root, relatives });
+
+export interface ChatCommand {
+  /** File name without ".md": typed after "/". */
+  name: string;
+  content: string;
+}
+
+/** The commands of the folder: the `.md` files in `.agents/commands`. */
+export const listCommands = (root: string) => invoke<ChatCommand[]>("list_commands", { root });
 
 export const chatCancel = () => invoke<void>("chat_cancel");
 

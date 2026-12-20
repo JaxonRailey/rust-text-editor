@@ -65,6 +65,7 @@
 <button
   class="row"
   class:active={active === entry.path}
+  class:selected={tree.selected === entry.path}
   class:modified={mark === "modified"}
   class:added={mark === "added"}
   class:renamed={mark === "renamed"}
@@ -77,6 +78,7 @@
   style:background-size="{depth * 24}px 100%"
   title={entry.path}
   onclick={click}
+  onfocus={() => tree.select(entry)}
   oncontextmenu={(event) => tree.menu(event, entry)}
   onkeydown={(event) => tree.key(event, entry)}
 >
@@ -125,6 +127,9 @@
   .row.active {
     background-color: var(--accent-soft);
     color: var(--text);
+  }
+  .row.selected:not(.active) {
+    background-color: var(--bg-3);
   }
   .row.drop {
     background-color: var(--accent-soft);
