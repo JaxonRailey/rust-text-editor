@@ -1648,7 +1648,7 @@
       label="Larghezza dell'assistente"
     />
     {#if prefs.ai}
-      <ChatPanel file={active} {docs} {root} onedit={applyAiEdit} onsettings={openProviders} />
+      <ChatPanel file={active} {docs} {root} onedit={applyAiEdit} onsettings={openProviders} onattention={() => (chatHidden = false)} />
     {/if}
   </aside>
 

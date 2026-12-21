@@ -6,11 +6,15 @@ mod files;
 mod format;
 mod git;
 mod live;
+mod mcp;
 mod remote;
 mod search;
 mod share;
+mod skills;
 mod telegram;
 mod terminal;
+
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -18,6 +22,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(chat::ChatState::default())
+        .manage(mcp::McpState::default())
         .manage(live::LiveState::default())
         .manage(terminal::TerminalState::default())
         .manage(telegram::TelegramState::default())
@@ -76,6 +81,11 @@ pub fn run() {
             chat::chat_send,
             chat::chat_cancel,
             chat::list_models,
+            mcp::mcp_load,
+            mcp::mcp_save,
+            mcp::mcp_status,
+            mcp::mcp_start,
+            mcp::mcp_approve,
             telegram::telegram_status,
             telegram::telegram_sync,
             telegram::telegram_connect,
@@ -90,6 +100,12 @@ pub fn run() {
             terminal::term_resize,
             terminal::term_kill,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            // The MCP servers must not stay running after the editor.
+            if let tauri::RunEvent::Exit = event {
+                app.state::<mcp::McpState>().stop();
+            }
+        });
 }

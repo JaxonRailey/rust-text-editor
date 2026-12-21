@@ -7,6 +7,7 @@
     chatSend,
     folderFiles,
     listCommands,
+    mcpApprove,
     readContext,
     telegramAiReply,
     type ChatCommand,
@@ -16,6 +17,7 @@
     atWord,
     expandCommands,
     findPills,
+    isSkill,
     matchCommands,
     matchPaths,
     pathChoices,
@@ -56,6 +58,7 @@
     root,
     onedit,
     onsettings,
+    onattention,
   }: {
     file: OpenFile | null;
     docs: OpenFile[];
@@ -63,6 +66,8 @@
     /** Changes files. Throws, and changes nothing, when an edit does not fit. */
     onedit: (changes: FileChange[]) => Promise<void>;
     onsettings: () => void;
+    /** The panel needs the user: it must be on screen. */
+    onattention: () => void;
   } = $props();
 
   let messages = $state<ChatMessage[]>([]);
@@ -72,7 +77,7 @@
   // What the user typed when a question used commands, by its position in `messages`.
   // The message itself holds the commands' text, which is what the model receives.
   let typed = $state<Record<number, string>>({});
-  // The commands of the project, read each time the "/" menu opens.
+  // The commands and skills, read each time the "/" menu opens.
   let commands = $state<ChatCommand[]>([]);
   let caret = $state(0);
   let active = $state(0);
@@ -89,9 +94,7 @@
       dismissed = false;
       return;
     }
-    const folder = root;
-    if (!folder) return void (commands = []);
-    listCommands(folder).then(
+    listCommands(root).then(
       (found) => (commands = found),
       () => (commands = []),
     );
@@ -123,10 +126,10 @@
   let pillsFor = $state<string | null>(null);
   $effect(() => {
     const folder = root;
-    if (!folder || pillsFor === folder || !/(^|\s)[@/]\S/.test(input)) return;
-    pillsFor = folder;
+    if (pillsFor === (folder ?? "") || !/(^|\s)[@/]\S/.test(input)) return;
+    pillsFor = folder ?? "";
     listCommands(folder).then((found) => (commands = found), () => {});
-    folderFiles(folder).then(
+    if (folder) folderFiles(folder).then(
       (found) => (projectPaths = pathChoices(found.map((f) => f.relative))),
       () => {},
     );
@@ -147,6 +150,15 @@
     void tick().then(syncScroll);
   });
   let busy = $state(false);
+  // A tool call of an MCP server that waits for the user.
+  let confirm = $state<ToolCall | null>(null);
+
+  function decide(answer: "once" | "always" | "no") {
+    if (!confirm) return;
+    const { call } = confirm;
+    confirm = null;
+    mcpApprove(call, answer).catch((e) => (error = String(e)));
+  }
   let error = $state("");
   const config = $derived(provider.config);
   // The model picked for this chat; empty means the default one.
@@ -168,7 +180,16 @@
     id: number;
     delta: string | null;
     error: string | null;
+    note: string | null;
+    confirm: ToolCall | null;
     done: boolean;
+  }
+
+  interface ToolCall {
+    call: number;
+    server: string;
+    tool: string;
+    arguments: string;
   }
 
   // Text received and not shown yet: the answer is drawn again at most every 50 ms,
@@ -210,6 +231,16 @@
         timer ??= setTimeout(flush, 50);
       }
       if (payload.error) error = payload.error;
+      if (payload.note) {
+        // Under the question, with what else went with it.
+        const at = messages.length - 2;
+        sent[at] = [sent[at], payload.note].filter(Boolean).join(" · ");
+      }
+      if (payload.confirm) {
+        confirm = payload.confirm;
+        onattention();
+        scrollIfFollowing(true);
+      }
       if (payload.done) {
         flush();
         const follow = atEnd();
@@ -305,6 +336,7 @@
 
   function finish() {
     busy = false;
+    confirm = null;
     // Drop an answer that never started.
     if (messages.at(-1)?.role === "assistant" && !messages.at(-1)?.content) messages.pop();
   }
@@ -325,9 +357,9 @@
     const folder = root;
     const id = (requestId = Date.now());
     try {
-      // "/name" stands for the file of the same name in .agents/commands.
+      // "/name" stands for the command of .agents/commands, or for the skill, with that name.
       let text = written;
-      if (folder && written.includes("/")) {
+      if (written.includes("/")) {
         const expanded = expandCommands(written, await listCommands(folder).catch(() => []));
         // Stopped, or a new chat, while the commands were being read.
         if (id !== requestId || !busy) return;
@@ -350,7 +382,7 @@
         const name = [...context.paths].find(([, path]) => path === current?.path)?.[0] ?? null;
         target = { paths: context.paths, current: name, root: folder };
       }
-      await chatSend(id, history, context?.text ?? null, model);
+      await chatSend(id, history, context?.text ?? null, model, folder, via !== undefined);
     } catch (e) {
       if (id !== requestId) return;
       error = String(e);
@@ -533,6 +565,21 @@
     {/each}
   </div>
 
+  {#if confirm}
+    <div class="confirm" role="alertdialog" aria-label="Conferma dello strumento">
+      <div>
+        L'assistente vuole usare <strong>{confirm.tool}</strong> del server
+        <strong>{confirm.server}</strong>.
+      </div>
+      <pre>{confirm.arguments}</pre>
+      <div class="choices">
+        <button class="btn" onclick={() => decide("no")}>Rifiuta</button>
+        <button class="btn" onclick={() => decide("always")}>Consenti sempre</button>
+        <button class="btn primary" onclick={() => decide("once")}>Consenti</button>
+      </div>
+    </div>
+  {/if}
+
   {#if error || provider.error}<div class="error banner"><Icon name="alert" size={14} /> <span>{error || provider.error}</span></div>{/if}
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -563,6 +610,9 @@
     {:else if menu}
       <div class="commands" role="listbox" aria-label="Commands">
         {#each choices as command, n (command.name)}
+          {#if n === 0 || isSkill(command) !== isSkill(choices[n - 1])}
+            <div class="group" role="presentation">{isSkill(command) ? "Skill" : "Comandi"}</div>
+          {/if}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
           <div
             class="command"
@@ -580,7 +630,7 @@
             <span class="desc">{summary(command)}</span>
           </div>
         {:else}
-          <div class="command none">Nessun command: aggiungi file .md in .agents/commands</div>
+          <div class="command none">Nessun comando o skill: usa .agents/commands o .agents/skills</div>
         {/each}
       </div>
     {/if}
@@ -872,6 +922,32 @@
       border-color var(--fast),
       box-shadow var(--fast);
   }
+  .confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 12px 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--accent-line);
+    border-radius: var(--radius-lg);
+    background: var(--bg-2);
+    overflow-wrap: anywhere;
+    font-size: 13px;
+  }
+  .confirm pre {
+    max-height: 160px;
+    margin: 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    color: var(--text-2);
+    font-size: 12px;
+  }
+  .choices {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
   .commands {
     position: absolute;
     left: -1px;
@@ -893,6 +969,8 @@
     gap: 10px;
     padding: 5px 8px;
     border-radius: var(--radius);
+    /* Keeps the row reached with the arrows out from under the group label. */
+    scroll-margin-top: 28px;
   }
   .command.active {
     background: var(--bg-3);
@@ -914,6 +992,23 @@
   }
   .command.none {
     color: var(--muted);
+  }
+  /* The label stays on top while its group scrolls under it. */
+  .group {
+    position: sticky;
+    top: -4px;
+    z-index: 1;
+    padding: 6px 8px 3px;
+    background: var(--bg-2);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .group:not(:first-child) {
+    margin-top: 4px;
+    border-top: 1px solid var(--line-3);
   }
   .composer:hover {
     border-color: var(--line-3);

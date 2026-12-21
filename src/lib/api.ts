@@ -249,7 +249,27 @@ export const chatSend = (
   messages: ChatMessage[],
   context: string | null,
   model: string | null,
-) => invoke<void>("chat_send", { id, messages, context, model });
+  root: string | null,
+  remote: boolean,
+) => invoke<void>("chat_send", { id, messages, context, model, root, remote });
+
+export interface McpStatus {
+  name: string;
+  disabled: boolean;
+  running: boolean;
+  tools: string[];
+  error: string | null;
+}
+
+export const mcpLoad = () => invoke<{ path: string; text: string }>("mcp_load");
+export const mcpSave = (text: string) => invoke<void>("mcp_save", { text });
+/** What the servers are doing; none is started. */
+export const mcpStatus = () => invoke<McpStatus[]>("mcp_status");
+/** Starts one server again and tells what it offers. */
+export const mcpStart = (name: string) => invoke<McpStatus>("mcp_start", { name });
+/** The user's answer to the confirmation of a tool call. */
+export const mcpApprove = (call: number, answer: "once" | "always" | "no") =>
+  invoke<void>("mcp_approve", { call, answer });
 
 export interface ContextFile {
   path: string;
@@ -269,10 +289,12 @@ export interface ChatCommand {
   /** File name without ".md": typed after "/". */
   name: string;
   content: string;
+  /** Set for a skill. */
+  description?: string | null;
 }
 
-/** The commands of the folder: the `.md` files in `.agents/commands`. */
-export const listCommands = (root: string) => invoke<ChatCommand[]>("list_commands", { root });
+/** The commands of the folder (`.agents/commands`) and the skills, of the folder and global. */
+export const listCommands = (root: string | null) => invoke<ChatCommand[]>("list_commands", { root });
 
 export const chatCancel = () => invoke<void>("chat_cancel");
 

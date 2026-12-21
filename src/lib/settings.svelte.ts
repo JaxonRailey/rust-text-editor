@@ -2,7 +2,7 @@
 // Editor preferences live in `settings.json`; the provider and its key in `config.json`.
 import { getConfig, listModels, readFile, settingsPath, telegramSync, writeFile, type Config } from "./api";
 
-export type SettingsTab = "general" | "features" | "instructions" | "providers" | "telegram";
+export type SettingsTab = "general" | "features" | "instructions" | "providers" | "mcp" | "telegram";
 
 /** The section of the settings in front; the chat panel opens it on the providers. */
 export const settingsUi = $state<{ tab: SettingsTab }>({ tab: "general" });

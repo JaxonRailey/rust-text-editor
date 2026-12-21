@@ -110,7 +110,13 @@ export function matchPaths(all: PathChoice[], query: string): PathChoice[] {
     .slice(0, MAX_PATHS);
 }
 
-/** Commands that contain the query, those that start with it first. */
+/** A skill has a description of its own, a command does not. */
+export const isSkill = (command: ChatCommand) => !!command.description;
+
+/**
+ * Commands and skills that contain the query. The menu shows them as two groups, commands
+ * first; in each, those that start with the query come first.
+ */
 export function matchCommands(commands: ChatCommand[], query: string): ChatCommand[] {
   const q = query.toLowerCase();
   const rank = (c: ChatCommand) => {
@@ -119,11 +125,12 @@ export function matchCommands(commands: ChatCommand[], query: string): ChatComma
   };
   return commands
     .filter((c) => rank(c) >= 0)
-    .sort((a, b) => rank(a) - rank(b));
+    .sort((a, b) => Number(isSkill(a)) - Number(isSkill(b)) || rank(a) - rank(b));
 }
 
 /** First line of the command that says something: a title or the first sentence. */
 export function summary(command: ChatCommand): string {
+  if (command.description) return command.description.replace(/\s+/g, " ");
   const line = command.content.split(/\r?\n/).find((l) => l.replace(/^[#>\s*-]+/, "").trim());
   return (line ?? "").replace(/^[#>\s*-]+/, "").trim();
 }

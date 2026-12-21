@@ -27,13 +27,16 @@
     type SettingsTab,
   } from "./settings.svelte";
 
+  import McpSettings from "./McpSettings.svelte";
+
   let { onopen, telegram }: { onopen: (path: string) => void; telegram: TelegramStatus } = $props();
 
-  const tabs: { id: SettingsTab; title: string; icon: "sliders" | "layers" | "pencil" | "sparkle" | "telegram" }[] = [
+  const tabs: { id: SettingsTab; title: string; icon: "sliders" | "layers" | "pencil" | "sparkle" | "terminal" | "telegram" }[] = [
     { id: "general", title: "Generali", icon: "sliders" },
     { id: "features", title: "Funzionalità", icon: "layers" },
     { id: "instructions", title: "Istruzioni", icon: "pencil" },
     { id: "providers", title: "Provider", icon: "sparkle" },
+    { id: "mcp", title: "MCP", icon: "terminal" },
     { id: "telegram", title: "Telegram", icon: "telegram" },
   ];
 
@@ -311,14 +314,13 @@
       <h2>Istruzioni per l'assistente</h2>
       <form onsubmit={savePrompt}>
         <label>
-          System prompt
           <textarea
             rows="12"
+            aria-label="Istruzioni per l'assistente"
             bind:value={form.system_prompt}
             placeholder="Istruzioni inviate con ogni domanda"
           ></textarea>
         </label>
-        <p class="muted">Se lasci il campo vuoto o lo ripristini, vale il testo predefinito.</p>
         {#if error}<p class="error">{error}</p>{/if}
         {#if message}<p class="muted">{message}</p>{/if}
         <span class="actions end">
@@ -457,6 +459,8 @@
           <button class="btn primary" type="submit">Salva</button>
         </span>
       </form>
+    {:else if settingsUi.tab === "mcp"}
+      <McpSettings {onopen} />
     {:else if prefs.telegram}
       <h2>Controllo remoto Telegram</h2>
       <TelegramPanel status={telegram} />
