@@ -196,8 +196,19 @@
   const maxLeft = () => Math.max(LEFT.min, windowWidth - ACTIVITY_BAR - MIN_CENTER - shownRight);
   const maxRight = () => Math.max(RIGHT.min, windowWidth - ACTIVITY_BAR - MIN_CENTER - shownLeft);
 
+  // The split view keeps a proportion, not a width: it holds when the editor area changes size.
+  const MIN_PANE = 140;
+  const HALF = 0.5;
+  /** Share of the editor area taken by the left pane, from 0 to 1. */
+  let splitRatio = $state<number>(savedWidths.split > 0 && savedWidths.split < 1 ? savedWidths.split : HALF);
+  let bodyWidth = $state(0);
+  // The same limits as `--divider` in the styles.
+  const minPane = $derived(Math.min(MIN_PANE, bodyWidth / 2));
+  const maxPane = () => bodyWidth - minPane;
+  const splitWidth = $derived(Math.round(Math.max(minPane, Math.min(maxPane(), bodyWidth * splitRatio))));
+
   $effect(() => {
-    localStorage.setItem(WIDTHS_KEY, JSON.stringify({ left: leftWidth, right: rightWidth }));
+    localStorage.setItem(WIDTHS_KEY, JSON.stringify({ left: leftWidth, right: rightWidth, split: splitRatio }));
   });
   let branch = $state<string | null>(null);
   /** Page of the remote repository, shown in the status bar. */
@@ -292,7 +303,7 @@
 
   /**
    * A tab being dragged. `to` is the gap where it would land (0..tabs.length). Over the
-   * editor, `zone` tells which half would take the file, to split the view.
+   * editor, `zone` tells which side would take the file, to split the view.
    */
   interface TabDrag {
     from: number;
@@ -414,7 +425,7 @@
       tabDrag.zone = null;
       tabDrag.to = gapAt(tabDrag, event.clientX - box.left + tabsEl.scrollLeft);
     } else if (inside(body, event.clientX, event.clientY)) {
-      tabDrag.zone = event.clientX < body.left + body.width / 2 ? "left" : "right";
+      tabDrag.zone = event.clientX < body.left + splitWidth ? "left" : "right";
       tabDrag.to = tabDrag.from;
     } else {
       tabDrag.zone = null;
@@ -428,7 +439,17 @@
     tabDrag = null;
   }
 
-  /** A tab dropped on a half of the editor goes to that side. */
+  /** Over the strip the wheel moves the tabs sideways, to reach those out of view. */
+  function tabWheel(event: WheelEvent) {
+    // Ctrl is for the zoom; a sideways gesture already scrolls the strip by itself.
+    if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+    if (tabsEl.scrollWidth <= tabsEl.clientWidth) return;
+    event.preventDefault();
+    // Some mice count in lines, not in pixels.
+    tabsEl.scrollLeft += event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY * 33 : event.deltaY;
+  }
+
+  /** A tab dropped on a side of the editor goes to that pane. */
   function dropOnEditor(tab: Tab, zone: "left" | "right") {
     if (!canSplit(tab)) return;
     if (zone === "right") placeRight(tab);
@@ -1798,7 +1819,7 @@
 
   <section class="center">
     <div class="tabbar">
-      <div class="tabs" role="tablist" bind:this={tabsEl}>
+      <div class="tabs" role="tablist" bind:this={tabsEl} onwheel={tabWheel}>
         {#each tabs as tab, i (tab.path)}
           <div
             class="tab"
@@ -1962,13 +1983,31 @@
       class="body"
       class:split={splitOn}
       class:tab-drag={tabDrag}
+      style:--split="{splitRatio * 100}%"
+      style:--min-pane="{MIN_PANE}px"
       bind:this={bodyEl}
-      onfocusin={(event) => (splitFocused = !!(event.target as Element).closest(".pane-right"))}
+      bind:clientWidth={bodyWidth}
+      onfocusin={(event) => {
+        const target = event.target as Element;
+        // The divider belongs to neither pane: the shortcuts keep acting on the last one used.
+        if (!target.closest(".divider")) splitFocused = !!target.closest(".pane-right");
+      }}
     >
       {#if tabDrag?.zone}
-        <div class="drop-zone" style:left={tabDrag.zone === "left" ? "0" : "50%"}></div>
+        <div class="drop-zone" class:to-right={tabDrag.zone === "right"}></div>
       {/if}
       {#if splitOn && splitTab}
+        <!-- As wide as the left pane, so the handle sits between the two. -->
+        <div class="divider">
+          <Resizer
+            bind:width={() => splitWidth, (width) => bodyWidth && (splitRatio = width / bodyWidth)}
+            edge="right"
+            min={minPane}
+            max={maxPane}
+            initial={bodyWidth * HALF}
+            label="Larghezza del pannello sinistro"
+          />
+        </div>
         <div class="pane-head pane-right">
           {#if isTerm(splitTab)}
             <Icon name="terminal" size={14} />
@@ -2582,6 +2621,9 @@
     flex: 1;
   }
   .body {
+    --min-side: min(var(--min-pane), 50%);
+    /* Where the left pane ends in the split view. */
+    --divider: clamp(var(--min-side), var(--split), 100% - var(--min-side));
     position: relative;
     flex: 1;
     min-height: 0;
@@ -2597,7 +2639,7 @@
   /* Two panes side by side; the right one has a heading. */
   .body.split {
     display: grid;
-    grid-template: 26px minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr);
+    grid-template: 26px minmax(0, 1fr) / var(--divider) minmax(0, 1fr);
   }
   .body.split > :not(.drop-zone) {
     grid-area: 1 / 1 / 3 / 2;
@@ -2609,6 +2651,15 @@
   }
   .body.split > .pane-head.pane-right:not(.drop-zone) {
     grid-area: 1 / 2 / 2 / 3;
+  }
+  /* Only the handle takes the pointer; the pane below stays usable. */
+  .divider {
+    position: relative;
+    z-index: 10;
+    pointer-events: none;
+  }
+  .divider > :global(.resizer) {
+    pointer-events: auto;
   }
   /* The editor, with the picture of an SVG beside it. */
   .panes:not([hidden]) {
@@ -2655,18 +2706,25 @@
   .tab.dragging {
     opacity: 0.3;
   }
-  /* Over the editor: the half that would take the file. */
+  /* Over the editor: the side that would take the file. */
   .drop-zone {
     position: absolute;
     top: 0;
     bottom: 0;
+    left: 0;
     z-index: 20;
-    width: 50%;
+    width: var(--divider);
     border: 2px solid var(--accent-line);
     background: var(--accent-soft);
     pointer-events: none;
-    transition: left 140ms var(--ease, ease);
+    transition:
+      left 140ms var(--ease, ease),
+      width 140ms var(--ease, ease);
     animation: zone-in 140ms ease-out;
+  }
+  .drop-zone.to-right {
+    left: var(--divider);
+    width: calc(100% - var(--divider));
   }
   @keyframes zone-in {
     from {
