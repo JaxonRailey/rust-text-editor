@@ -1,3 +1,4 @@
+use crate::encoding;
 use ignore::WalkBuilder;
 use regex::{Captures, NoExpand, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -92,16 +93,13 @@ pub(crate) fn walker(root: &str) -> WalkBuilder {
     walker
 }
 
-/// The text of a file the search can read: not too large, not binary, UTF-8.
-fn text_of(path: &Path) -> Option<String> {
+/// The text and the encoding of a file the search can read: not too large, not binary.
+/// They are the files the editor opens.
+fn text_of(path: &Path) -> Option<(String, &'static str)> {
     if fs::metadata(path).ok()?.len() > MAX_FILE_SIZE {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
-    if bytes.contains(&0) {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
+    encoding::decode(&fs::read(path).ok()?).ok()
 }
 
 /// The text typed as a replacement, in the syntax of the regex crate. It reads like
@@ -182,6 +180,25 @@ fn substitute(content: &str, pattern: &Regex, replacement: &str, regex: bool) ->
     (text, count)
 }
 
+/// Most files offered by "open by name".
+const MAX_PROJECT_FILES: usize = 50_000;
+
+/// The files of the folder, with "/", for "open by name": all but those in `.gitignore`.
+/// The list of the chat is another one, which leaves out hidden files and secrets.
+#[tauri::command(async)]
+pub fn project_files(root: String) -> Vec<String> {
+    walker(&root)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_some_and(|t| !t.is_dir()))
+        .filter_map(|e| {
+            let inside = e.path().strip_prefix(&root).ok()?;
+            Some(inside.to_string_lossy().replace('\\', "/"))
+        })
+        .take(MAX_PROJECT_FILES)
+        .collect()
+}
+
 #[derive(Serialize)]
 pub struct Replaced {
     content: String,
@@ -189,7 +206,7 @@ pub struct Replaced {
 }
 
 /// Replaces in the text of a file open in the editor. Nothing is written.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn replace_text(
     content: String,
     query: String,
@@ -231,7 +248,7 @@ fn write_replacements(
                 .is_ok_and(|r| !r.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git")))
         });
         let before = fs::metadata(file).and_then(|m| m.modified()).ok();
-        let Some(content) = inside.then(|| text_of(Path::new(file))).flatten() else {
+        let Some((content, encoding)) = inside.then(|| text_of(Path::new(file))).flatten() else {
             written.failed.push(file.clone());
             continue;
         };
@@ -239,9 +256,14 @@ fn write_replacements(
         if count == 0 {
             continue;
         }
+        // The encoding of the file may not have the new characters: it stays as it is.
+        let Ok(bytes) = encoding::encode(&text, encoding) else {
+            written.failed.push(file.clone());
+            continue;
+        };
         // Changed by another program while it was being read: left alone.
         let same = fs::metadata(file).and_then(|m| m.modified()).ok() == before;
-        if same && fs::write(file, text).is_ok() {
+        if same && crate::disk::write(Path::new(file), &bytes).is_ok() {
             written.count += count;
             written.files += 1;
         } else {
@@ -306,7 +328,7 @@ fn run_with(
         let Some(content) = open
             .get(&key)
             .map(|text| text.to_string())
-            .or_else(|| text_of(entry.path()))
+            .or_else(|| text_of(entry.path()).map(|(text, _)| text))
         else {
             continue;
         };
@@ -390,6 +412,37 @@ mod tests {
         assert_eq!(run(&dir, "du(e|x)tto", &regex).unwrap().total, 1);
         assert!(run(&dir, "(", &regex).is_err());
         assert_eq!(run(&dir, "(", &Options::default()).unwrap().total, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_and_writes_the_encodings_of_the_editor() {
+        let root = std::env::temp_dir().join(format!("text-editor-search-enc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let utf16 = |text: &str| encoding::encode(text, encoding::UTF16LE).unwrap();
+        fs::write(root.join("ansi.txt"), b"perch\xE9 no\r\n").unwrap();
+        fs::write(root.join("utf16.txt"), utf16("perch\u{e9} no\r\n")).unwrap();
+        fs::write(root.join("utf8.txt"), "perch\u{e9} no\r\n").unwrap();
+        fs::write(root.join("bin"), b"perch\xE9 no\x01\x02").unwrap();
+        let dir = root.to_string_lossy().into_owned();
+        let found = run(&dir, "perch\u{e9}", &Options::default()).unwrap();
+        let names: Vec<_> = found.files.iter().map(|f| f.relative.as_str()).collect();
+        assert_eq!(names, ["ansi.txt", "utf16.txt", "utf8.txt"]);
+
+        let files: Vec<String> = found.files.iter().map(|f| f.path.clone()).collect();
+        let swap = |query: &str, with: &str| {
+            write_replacements(&dir, &files, query, with, &Options::default()).unwrap()
+        };
+        let done = swap("no", "s\u{ec}");
+        assert_eq!((done.count, done.files, done.failed.len()), (3, 3, 0));
+        assert_eq!(fs::read(root.join("ansi.txt")).unwrap(), b"perch\xE9 s\xEC\r\n");
+        assert_eq!(fs::read(root.join("utf16.txt")).unwrap(), utf16("perch\u{e9} s\u{ec}\r\n"));
+
+        // Windows-1252 has no such character: that file is left alone, and the user is told.
+        let done = swap("perch", "\u{4e2d}");
+        assert_eq!((done.files, done.failed), (2, vec![files[0].clone()]));
+        assert_eq!(fs::read(root.join("ansi.txt")).unwrap(), b"perch\xE9 s\xEC\r\n");
         fs::remove_dir_all(root).unwrap();
     }
 

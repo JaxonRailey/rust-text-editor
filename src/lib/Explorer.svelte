@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyButton from "./CopyButton.svelte";
   import { ask } from "./dialogs.svelte";
   import { SvelteSet } from "svelte/reactivity";
   import {
@@ -6,7 +7,6 @@
     createDir,
     createFile,
     duplicateFile,
-    gitStatus,
     listDir,
     movePath,
     renamePath,
@@ -14,6 +14,8 @@
     within,
     type Entry,
   } from "./api";
+  import { sharedStatus } from "./gitStatus";
+  import { prefs } from "./settings.svelte";
   import ContextMenu, { type Item } from "./ContextMenu.svelte";
   import NameInput from "./NameInput.svelte";
   import type { Editing, Tree } from "./tree";
@@ -25,6 +27,7 @@
     version,
     onopen,
     onrenamed,
+    renameproblem,
     ondelete,
     onchanged,
     onerror,
@@ -35,6 +38,8 @@
     version: number;
     onopen: (path: string, focus?: boolean) => void;
     onrenamed: (from: string, to: string) => void;
+    /** Why a path cannot change, or null when it can. Asked before touching the disk. */
+    renameproblem: (from: string, to: string) => string | null;
     ondelete: (path: string, isDir: boolean) => void;
     onchanged: () => void;
     onerror: (message: string) => void;
@@ -59,10 +64,10 @@
   const rank: Record<string, number> = { modified: 3, added: 2, renamed: 1, deleted: 0 };
   let reading = 0;
   $effect(() => {
-    void version;
     const dir = root;
     const turn = ++reading;
-    gitStatus(dir).then(
+    if (!prefs.git) return void (marks = new Map());
+    sharedStatus(dir, version).then(
       (status) => {
         if (turn !== reading) return;
         const next = new Map<string, string>();
@@ -156,6 +161,8 @@
     busy = true;
     try {
       if (target.kind === "rename") {
+        const problem = renameproblem(target.path, `${parent(target.path)}\\${name}`);
+        if (problem) throw problem;
         moved(target.path, await renamePath(target.path, name));
       } else if (target.folder) {
         await createDir(target.dir, name);
@@ -265,6 +272,8 @@
     const question = `Spostare "${item.name}" nella cartella "${baseName(dir)}"?`;
     if (!(await ask(question, { kind: "warning" }))) return;
     try {
+      const problem = renameproblem(item.path, `${dir.replace(/\\+$/, "")}\\${item.name}`);
+      if (problem) throw problem;
       const to = await movePath(item.path, dir);
       if (dir !== root) expanded.add(dir);
       moved(item.path, to);
@@ -323,7 +332,7 @@
   aria-label="File"
   oncontextmenu={(event) => showMenu(event, null)}
 >
-  {#if error}<div class="error">{error}</div>{/if}
+  {#if error}<div class="error">{error}<CopyButton text={error} /></div>{/if}
   {#if editing?.kind === "create" && editing.dir === root}
     <NameInput {tree} depth={0} folder={editing.folder} />
   {/if}

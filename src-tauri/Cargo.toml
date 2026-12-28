@@ -1,6 +1,6 @@
 [package]
 name = "text-editor"
-version = "0.4.0"
+version = "0.5.0"
 description = "Editor di codice leggero con chat AI"
 license = "MIT"
 authors = []
@@ -27,14 +27,20 @@ futures-util = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream", "multipart"] }
 ignore = "0.4.35"
 regex = "1.13.2"
+# Already built for Tauri. Reads the edition in Cargo.toml.
+toml = "1"
 portable-pty = "0.9.0"
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 notify = "9.0.0"
 getrandom = "0.3"
 tauri-plugin-updater = "2"
 # Already built for Tauri and reqwest. Used for timers, channels and the MCP servers.
 tokio = { version = "1", features = ["time", "sync", "process", "io-util"] }
 yaml-rust2 = { version = "0.13.2", default-features = false }
+tauri-plugin-single-instance = "2"
+# Already built for Tauri. Tell how a page of the "Browser" tab was loaded.
+webview2-com = "0.39"
+windows-core = "0.62"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

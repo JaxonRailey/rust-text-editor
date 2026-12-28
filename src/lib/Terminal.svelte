@@ -42,10 +42,12 @@
 
     const start = async () => {
       // The cell size depends on the font: it must be loaded before the first measure.
-      await document.fonts.ready;
+      // `fonts.ready` is not enough: it does not wait for a font no text has used yet.
+      const fontFamily = getComputedStyle(host).getPropertyValue("--font-mono");
+      await document.fonts.load(`${prefs.terminalFontSize}px ${fontFamily}`).catch(() => {});
       if (disposed) return;
       term = new Terminal({
-        fontFamily: getComputedStyle(host).getPropertyValue("--font-mono"),
+        fontFamily,
         fontSize: prefs.terminalFontSize,
         lineHeight: 1.3,
         cursorBlink: true,
@@ -142,8 +144,11 @@
 <style>
   .terminal {
     height: 100%;
-    padding: 6px 0 0 12px;
     background: #1b1c1f;
+  }
+  /* The margin goes here: the fit of xterm counts only the padding of its own element. */
+  .terminal :global(.xterm) {
+    padding: 6px 0 0 12px;
   }
   .terminal :global(.xterm-viewport) {
     background-color: transparent !important;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyButton from "./CopyButton.svelte";
   import {
     listModels,
     openConfig,
@@ -41,12 +42,13 @@
   ];
 
   const features = [
-    ["git", "Supporto Git", "Pannello Git, grafo, ramo nella barra di stato e clonazione."],
+    ["git", "Supporto Git", "Pannello Git, grafo, branch nella barra di stato e clonazione."],
     ["telegram", "Supporto Telegram", "Controllo remoto con un bot."],
+    ["telegramRun", "Comandi da Telegram", "Con /run la chat abbinata esegue qualsiasi comando su questo PC. Se è spento, /commit e /pull non avviano gli hook di Git. Accendilo solo se ti serve."],
     ["ai", "Supporto AI", "Pannello dell'assistente."],
     ["terminal", "Supporto terminale", "Nuovi terminali. Quelli già aperti restano."],
     ["chatAtStartup", "Assistente aperto all'avvio", "Mostra il pannello AI quando apri l'IDE."],
-    ["restoreFolder", "Riapri cartella e file", "All'avvio apre la cartella e i file aperti l'ultima volta (senza le modifiche non salvate)."],
+    ["restoreFolder", "Riapri cartella e file", "All'avvio apre la cartella e i file aperti l'ultima volta. Il testo non salvato torna sempre."],
     ["checkUpdates", "Cerca aggiornamenti all'avvio", "Contatta GitHub e propone la nuova versione firmata."],
   ] as const;
 
@@ -78,6 +80,10 @@
     models: string[];
     newModel: string;
     fetching: boolean;
+    disabled: boolean;
+    /** Accordion open, and key shown in clear. */
+    open: boolean;
+    showKey: boolean;
   }
 
   let form = $state({ model: "", system_prompt: "" });
@@ -95,6 +101,8 @@
       removeKey: false,
       newModel: "",
       fetching: false,
+      open: false,
+      showKey: false,
     }));
   }
 
@@ -107,7 +115,9 @@
   });
 
   /** Every model of the providers in the form, for the default one. */
-  const options = $derived(providers.flatMap((p) => p.models.map((m) => modelRef(p.id, m))));
+  const options = $derived(
+    providers.filter((p) => !p.disabled).flatMap((p) => p.models.map((m) => modelRef(p.id, m))),
+  );
   const nameOf = (ref: string) => providers.find((p) => p.id === splitRef(ref)?.provider)?.name ?? "";
 
   function addProvider() {
@@ -121,7 +131,15 @@
       models: [],
       newModel: "",
       fetching: false,
+      disabled: false,
+      open: true,
+      showKey: false,
     });
+  }
+
+  function setDisabled(p: ProviderForm, off: boolean) {
+    p.disabled = off;
+    if (off && splitRef(form.model)?.provider === p.id) form.model = "";
   }
 
   function removeProvider(index: number) {
@@ -162,14 +180,14 @@
 
   /** The saved providers as inputs: keys stay as they are. */
   const kept = (config: Config): ProviderInput[] =>
-    config.providers.map((p) => ({ ...p, api_key: null }));
+    config.providers.map((p) => ({ ...p, api_key: null, disabled: p.disabled }));
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
     error = message = "";
     const saved = provider.config;
     if (!saved) return;
-    if (providers.some((p) => p.models.length) && !options.includes(form.model)) {
+    if (options.length && !options.includes(form.model)) {
       error = "Scegli il modello predefinito.";
       return;
     }
@@ -180,6 +198,7 @@
       base_url: p.base_url,
       models: $state.snapshot(p.models),
       api_key: p.removeKey ? "" : p.api_key || null,
+      disabled: p.disabled,
     }));
     try {
       provider.config = await saveConfig(inputs, form.model, saved.system_prompt);
@@ -248,9 +267,9 @@
       {/each}
     </div>
 
-    {#if failure}<p class="error">{failure}</p>{/if}
-    {#if settingsFile.error}<p class="error">{settingsFile.error}</p>{/if}
-    {#if provider.error}<p class="error">{provider.error}</p>{/if}
+    {#if failure}<p class="error">{failure}<CopyButton text={failure} /></p>{/if}
+    {#if settingsFile.error}<p class="error">{settingsFile.error}<CopyButton text={settingsFile.error} /></p>{/if}
+    {#if provider.error}<p class="error">{provider.error}<CopyButton text={provider.error} /></p>{/if}
 
     {#if settingsUi.tab === "general"}
       <h2>Editor</h2>
@@ -264,6 +283,10 @@
           disabled={!!settingsFile.error}
           onchange={(event) => fontSize("fontSize", event)}
         />
+      </label>
+      <label class="row">
+        <span>Salvataggio automatico</span>
+        <Toggle bind:checked={prefs.autoSave} disabled={!!settingsFile.error} onchange={savePrefs} />
       </label>
       <label class="row">
         <span>A capo automatico</span>
@@ -305,7 +328,7 @@
           <span>{title}<small class="muted">{description}</small></span>
           <Toggle
             bind:checked={prefs[name]}
-            disabled={!!settingsFile.error || (name === "chatAtStartup" && !prefs.ai)}
+            disabled={!!settingsFile.error || (name === "chatAtStartup" && !prefs.ai) || (name === "telegramRun" && !prefs.telegram)}
             onchange={savePrefs}
           />
         </label>
@@ -321,7 +344,7 @@
             placeholder="Istruzioni inviate con ogni domanda"
           ></textarea>
         </label>
-        {#if error}<p class="error">{error}</p>{/if}
+        {#if error}<p class="error">{error}<CopyButton text={error} /></p>{/if}
         {#if message}<p class="muted">{message}</p>{/if}
         <span class="actions end">
           <button
@@ -337,44 +360,59 @@
       </form>
     {:else if settingsUi.tab === "providers"}
       <h2>Provider compatibili OpenAI</h2>
-      <p class="muted">
-        Ogni provider ha il suo indirizzo, la sua chiave e i suoi modelli. La chat li mostra tutti,
-        raggruppati per provider.
-      </p>
       <form onsubmit={save}>
         {#each providers as p, i (p.id)}
-          <section class="card" aria-label="Provider {p.name || p.base_url}">
+          <section class="card" class:off={p.disabled} aria-label="Provider {p.name || p.base_url}">
             <div class="card-head">
+              <button
+                class="head-main"
+                type="button"
+                aria-expanded={p.open}
+                onclick={() => (p.open = !p.open)}
+              >
+                <span class="arrow" class:down={p.open}><Icon name="chevron" size={14} /></span>
+                <span class="dot" class:on={!p.disabled}></span>
+                <span class="head-info">
+                  <strong>{p.name || "Nuovo provider"}</strong>
+                  <code title={p.base_url}>{p.base_url}</code>
+                </span>
+              </button>
+              <span class="state">{p.disabled ? "Disattivato" : "Attivo"}</span>
+              <Toggle
+                checked={!p.disabled}
+                label="Usa {p.name || p.base_url}"
+                onchange={(on) => setDisabled(p, !on)}
+              />
+            </div>
+            {#if p.open}
+            <div class="card-body">
+            <label>
+              Nome
               <input
-                class="provider-name"
                 bind:value={p.name}
                 spellcheck="false"
-                aria-label="Nome del provider"
                 placeholder="Nome (es. OpenAI)"
               />
-              <button
-                class="icon-btn"
-                type="button"
-                title="Rimuovi il provider"
-                onclick={() => removeProvider(i)}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            </div>
-            <label>Base URL <input bind:value={p.base_url} required spellcheck="false" /></label>
+            </label>
+            <label>URL base <input bind:value={p.base_url} required spellcheck="false" /></label>
             <label>
               Chiave API
-              <input
-                type="password"
-                autocomplete="off"
-                bind:value={p.api_key}
-                disabled={p.removeKey}
-                placeholder={p.removeKey
-                  ? "sarà rimossa al salvataggio"
-                  : p.has_key
-                    ? "salvata (vuoto = invariata)"
-                    : "nessuna"}
-              />
+              <span class="key">
+                <input
+                  type={p.showKey ? "text" : "password"}
+                  autocomplete="off"
+                  bind:value={p.api_key}
+                  disabled={p.removeKey}
+                  placeholder={p.removeKey
+                    ? "sarà rimossa al salvataggio"
+                    : p.has_key
+                      ? "salvata (vuoto = invariata)"
+                      : "nessuna"}
+                />
+                <button class="btn" type="button" onclick={() => (p.showKey = !p.showKey)}>
+                  {p.showKey ? "Nascondi" : "Mostra"}
+                </button>
+              </span>
             </label>
             {#if p.has_key}
               <button class="btn ghost start" type="button" onclick={() => (p.removeKey = !p.removeKey)}>
@@ -434,6 +472,13 @@
                 </button>
               </div>
             </div>
+            <div class="card-foot">
+              <button class="btn danger" type="button" onclick={() => removeProvider(i)}>
+                <Icon name="trash" size={13} /> Rimuovi
+              </button>
+            </div>
+            </div>
+            {/if}
           </section>
         {:else}
           <p class="muted">Nessun provider: aggiungine uno per usare l'assistente.</p>
@@ -453,7 +498,7 @@
             onchange={(model) => (form.model = model)}
           />
         </div>
-        {#if error}<p class="error">{error}</p>{/if}
+        {#if error}<p class="error">{error}<CopyButton text={error} /></p>{/if}
         {#if message}<p class="muted">{message}</p>{/if}
         <span class="actions end">
           <button class="btn primary" type="submit">Salva</button>
@@ -590,8 +635,6 @@
   .card {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 12px 14px;
     border: 1px solid var(--line-2);
     border-radius: var(--radius-xl);
     background: var(--bg-2);
@@ -599,12 +642,88 @@
   .card-head {
     display: flex;
     align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+  }
+  .card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px;
+    border-top: 1px solid var(--line-2);
+  }
+  .head-main {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text);
+    text-align: left;
+  }
+  .arrow {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--muted);
+    transition: transform 140ms var(--ease);
+  }
+  .arrow.down {
+    transform: rotate(90deg);
+  }
+  .dot {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .dot.on {
+    background: var(--green);
+  }
+  .head-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .head-info strong {
+    overflow: hidden;
+    font-size: 14px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .head-info code {
+    overflow: hidden;
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .state {
+    color: var(--text-2);
+    font-size: 12.5px;
+  }
+  .card.off .head-info {
+    opacity: 0.65;
+  }
+  .key {
+    display: flex;
     gap: 8px;
   }
-  .provider-name {
+  .key input {
     flex: 1;
     min-width: 0;
-    font-weight: 600;
+  }
+  .card-foot {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 2px;
+  }
+  .btn.danger {
+    color: var(--red);
   }
   .start {
     align-self: flex-start;

@@ -1,5 +1,7 @@
 <script lang="ts">
+  import CopyButton from "./CopyButton.svelte";
   import { telegramConnect, telegramDisconnect, type TelegramStatus } from "./api";
+  import { prefs } from "./settings.svelte";
 
   let { status }: { status: TelegramStatus } = $props();
 
@@ -42,7 +44,7 @@
   </p>
 
   {#if status.state === "error"}
-    <p class="error">{status.message}</p>
+    <p class="error">{status.message}<CopyButton text={status.message ?? ""} /></p>
   {/if}
 
   {#if status.state === "pairing"}
@@ -64,14 +66,14 @@
     <p class="muted">Crea il bot con <strong>@BotFather</strong> (comando /newbot) e incolla qui il token.</p>
   {/if}
 
-  {#if error}<p class="error">{error}</p>{/if}
+  {#if error}<p class="error">{error}<CopyButton text={error} /></p>{/if}
 
   {#if status.state !== "off"}
     <button class="btn" disabled={busy} onclick={() => run(telegramDisconnect)}>Rimuovi il bot</button>
   {/if}
 
   <p class="warning">
-    La chat abbinata può modificare i file ed eseguire comandi su questo PC. Proteggi il tuo account
+    La chat abbinata può modificare i file{prefs.telegramRun ? " ed eseguire comandi" : ""} su questo PC. Proteggi il tuo account
     Telegram. Il controllo funziona solo con l'IDE aperto.
   </p>
 </div>

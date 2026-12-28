@@ -1,22 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Finestra di editor piatta: barra del titolo, tag e righe di codice. -->
+  <!-- Matita a tre facce con una riga di testo, su fondo verde. -->
   <defs>
-    <linearGradient id="testata" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#9aa1ad"/>
+    <linearGradient id="sfondo" x1="300" y1="32" x2="724" y2="992" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#14c793"/>
+      <stop offset="0.5" stop-color="#08907f"/>
+      <stop offset="1" stop-color="#044f63"/>
     </linearGradient>
+    <linearGradient id="bordo" x1="0" y1="32" x2="0" y2="992" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="legno" x1="392" y1="0" x2="632" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe2a0"/>
+      <stop offset="1" stop-color="#ffc05c"/>
+    </linearGradient>
+    <clipPath id="matita">
+      <path d="M392 164 A56 56 0 0 1 448 108 H576 A56 56 0 0 1 632 164 V690 L540 886 Q512 936 484 886 L392 690 Z"/>
+    </clipPath>
   </defs>
-  <path d="M32 280 H992 V848 A112 112 0 0 1 880 960 H144 A112 112 0 0 1 32 848 Z" fill="#14213d"/>
-  <path d="M32 280 V176 A112 112 0 0 1 144 64 H880 A112 112 0 0 1 992 176 V280 Z" fill="url(#testata)"/>
-  <circle cx="160" cy="172" r="44" fill="#14213d"/>
-  <circle cx="292" cy="172" r="44" fill="#14213d"/>
-  <circle cx="424" cy="172" r="44" fill="#14213d"/>
-  <g transform="translate(512 528) scale(0.8) translate(-512 -528)" fill="none" stroke="#e3e4e6" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M320 400 L176 528 L320 656"/>
-    <path d="M580 368 L444 688"/>
-    <path d="M704 400 L848 528 L704 656"/>
+  <path d="M262 32 H762 C914 32 992 110 992 262 V762 C992 914 914 992 762 992 H262 C110 992 32 914 32 762 V262 C32 110 110 32 262 32 Z" fill="url(#sfondo)"/>
+  <path d="M262 36 H762 C911 36 988 113 988 262 V762 C988 911 911 988 762 988 H262 C113 988 36 911 36 762 V262 C36 113 113 36 262 36 Z" fill="none" stroke="url(#bordo)" stroke-width="8"/>
+  <rect x="544" y="768" width="288" height="64" rx="32" fill="#ffffff"/>
+  <path transform="translate(12 6) rotate(40 512 512)" d="M392 164 A56 56 0 0 1 448 108 H576 A56 56 0 0 1 632 164 V690 L540 886 Q512 936 484 886 L392 690 Z" fill="#03313d" fill-opacity="0.22"/>
+  <g transform="translate(0 -12) rotate(40 512 512)">
+    <g clip-path="url(#matita)">
+      <rect x="380" y="100" width="264" height="840" fill="url(#legno)"/>
+      <path d="M380 800 H644 V940 H380 Z" fill="#083b47"/>
+      <rect x="380" y="100" width="94" height="590" fill="#ffffff"/>
+      <rect x="472" y="100" width="82" height="590" fill="#d3f5ea"/>
+      <rect x="552" y="100" width="92" height="590" fill="#8fdcc7"/>
+    </g>
   </g>
-  <rect x="160" y="780" width="208" height="88" rx="44" fill="#4d8ef7"/>
-  <rect x="408" y="780" width="208" height="88" rx="44" fill="#4fd1c5"/>
-  <rect x="656" y="780" width="208" height="88" rx="44" fill="#ffc857"/>
 </svg>

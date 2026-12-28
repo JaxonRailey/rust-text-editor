@@ -1,9 +1,11 @@
 <script lang="ts">
-  // The changes of a file against HEAD: two read-only editors side by side.
+  // The changes of a file, not committed yet or of a commit: two read-only editors side by side.
+  import CopyButton from "./CopyButton.svelte";
   import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
   import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from "@codemirror/view";
   import { MergeView, getChunks, goToNextChunk, goToPreviousChunk } from "@codemirror/merge";
-  import { baseName, gitHeadFile, gitIndexFile, gitRevertLines, gitStageLines, gitStatus, gitUnstageLines, readFile } from "./api";
+  import { baseName, gitCommitFile, gitHeadFile, gitIndexFile, gitRevertLines, gitStageLines, gitUnstageLines, readFile } from "./api";
+  import { sharedStatus } from "./gitStatus";
   import { ask } from "./dialogs.svelte";
   import { editorSetup } from "./editorKeys";
   import { editorTheme } from "./editorTheme";
@@ -18,6 +20,7 @@
     from,
     code,
     staged = false,
+    commit = null,
     version,
     live,
     onopen,
@@ -32,6 +35,8 @@
     from: string | null;
     /** True: what is in the index against HEAD. False: the working copy against the index. */
     staged?: boolean;
+    /** The commit to show, against its parent, in place of the changes of today. */
+    commit?: { hash: string; parent: string | null } | null;
     /** Porcelain status code of the change. */
     code: string;
     /** Changes when files may have changed on disk. */
@@ -61,7 +66,7 @@
   let stageError = $state("");
   /** The status code now; the one the tab was opened with until it is read again. */
   const now = $derived(current || code);
-  const gone = $derived(staged ? now[0] === "D" : now[1] === "D");
+  const gone = $derived(staged || commit ? now[0] === "D" : now[1] === "D");
   /** What the view shows, to update it instead of building it again. */
   let shown: { path: string; head: string; work: string } | null = null;
   /** A new file has no old side, a deleted one no new side: only the other is shown. */
@@ -141,6 +146,16 @@
       cursor: "pointer",
     },
     ".cm-gapBar:hover": { background: "var(--bg-3)" },
+    // Where lines are missing between two blocks of a commit: only a line, in a strip to click.
+    ".cm-gapLine": {
+      height: "13px",
+      boxSizing: "border-box",
+      background: "linear-gradient(var(--line-2), var(--line-2)) center / 100% 1px no-repeat",
+      cursor: "pointer",
+    },
+    ".cm-gapLine:hover": { backgroundColor: "var(--bg-3)" },
+    // The text starts right under the header.
+    "&.cm-merge-a .cm-content, &.cm-merge-b .cm-content": { paddingTop: "0" },
     ".cm-insertedLine, .cm-deletedLine, .cm-deletedLine del": { textDecoration: "none" },
     // A caret in a view that cannot be typed in only gets in the way.
     "&.cm-merge-b .cm-cursor": { display: "none !important" },
@@ -148,20 +163,24 @@
   const language = new Compartment();
 
   /** The key of everything but the text in the tab: when it changes, Git is asked again. */
-  const fileKey = () => JSON.stringify([repo, path, from, code, staged, version]);
+  const fileKey = () =>
+    // A commit never changes: a new version asks nothing.
+    JSON.stringify([repo, path, from, code, ...(commit ? [commit.hash, commit.parent] : [staged, version])]);
 
-  /** The texts Git holds for the file. In stage: HEAD against the index. Otherwise: the index
-   *  against the working copy, which comes from the disk or from the tab. */
+  /** The texts Git holds for the file. Of a commit: its parent against the commit. In stage: HEAD
+   *  against the index. Otherwise: the index against the working copy, which comes from the disk
+   *  or from the tab. */
   function gitTexts() {
     const key = fileKey();
     if (sides?.key !== key) {
-      sides = staged
-        ? {
-            key,
-            old: gitHeadFile(repo, from ?? path),
-            added: gitIndexFile(repo, path),
-          }
-        : { key, old: gitIndexFile(repo, path), added: null };
+      if (commit) {
+        const old = commit.parent ? gitCommitFile(repo, commit.parent, from ?? path) : Promise.resolve(null);
+        sides = { key, old, added: gitCommitFile(repo, commit.hash, path) };
+      } else if (staged) {
+        sides = { key, old: gitHeadFile(repo, from ?? path), added: gitIndexFile(repo, path) };
+      } else {
+        sides = { key, old: gitIndexFile(repo, path), added: null };
+      }
     }
     return sides;
   }
@@ -264,8 +283,9 @@
 
   /** The status code of the file, read again with each new version. */
   async function readCode() {
+    if (commit) return;
     try {
-      const all = await gitStatus(repo);
+      const all = await sharedStatus(repo, version);
       current = all?.changes.find((c) => c.path === path)?.code ?? "";
     } catch {
       // The panel shows the reason; here the file simply has no staged mark.
@@ -287,10 +307,18 @@
     }
     staging = true;
     try {
-      // Line numbers are those of the file on disk: unsaved text would not match.
-      if (kind !== "unstage" && live !== null && unix((await readFile(absolute)).content) !== unix(live)) {
-        stageError = "Il file ha modifiche non salvate: salvalo prima.";
-        return;
+      // Line numbers are those of the file on disk: another text would not match.
+      if (kind !== "unstage" && !gone) {
+        const disk = unix((await readFile(absolute)).content);
+        if (live !== null && disk !== unix(live)) {
+          stageError = "Il file ha modifiche non salvate: salvalo prima.";
+          return;
+        }
+        if (disk !== shown?.work) {
+          stageError = "Il file è appena cambiato: controlla il confronto aggiornato, poi riprova.";
+          void build();
+          return;
+        }
       }
       if (kind === "stage") await gitStageLines(repo, path, ranges);
       else if (kind === "revert") await gitRevertLines(repo, path, ranges);
@@ -378,8 +406,9 @@
     }
   }
 
-  /** The bar of hidden unchanged lines. In the new side it also tells how many lines the block
-   *  above changed and holds the words that act on it. */
+  /** In place of the unchanged lines hidden after a block. In the new side it tells how many
+   *  lines the block changed and holds the words that act on it; in the old side it is empty.
+   *  In a commit there is nothing to do on a block: it is only a line. */
   class GapBar extends WidgetType {
     lines: number;
     gap: number;
@@ -405,10 +434,10 @@
     }
     toDOM() {
       const outer = document.createElement("div");
-      outer.className = "cm-gapBar";
+      outer.className = commit ? "cm-gapLine" : "cm-gapBar";
       outer.role = "button";
       outer.title = `Mostra ${this.lines} righe invariate`;
-      fillBar(outer, this.ranges ? modifiedText(this.changed) : `${this.lines} righe invariate`, this.ranges, this.inStage);
+      if (!commit) fillBar(outer, this.ranges ? modifiedText(this.changed) : "", this.ranges, this.inStage);
       outer.addEventListener("click", () => expand(this.gap));
       return outer;
     }
@@ -416,11 +445,11 @@
       return event instanceof MouseEvent;
     }
     get estimatedHeight() {
-      return 30;
+      return commit ? 13 : 30;
     }
   }
 
-  /** Bars the user opened, by the number of the block above them (-1: before the first). */
+  /** Bars the user opened, by the number of the block above them. */
   let opened = new Set<number>();
   function expand(gap: number) {
     opened.add(gap);
@@ -431,7 +460,7 @@
   const MARGIN = 3;
   const MIN_HIDDEN = 8;
 
-  /** What the merge view adds to each side: bars for the unchanged lines (as `collapseUnchanged`
+  /** What the merge view adds to each side: it hides the unchanged lines (as `collapseUnchanged`
    *  does, but with the buttons of the block above) and a row of buttons under a block that has
    *  no bar after it. */
   function blockActions(side: "a" | "b") {
@@ -439,9 +468,12 @@
       create: () => ({ chunks: null, set: Decoration.none }),
       update(value, tr) {
         const info = getChunks(tr.state);
-        if (!info || (info.chunks === value.chunks && !tr.docChanged && !tr.effects.some((e) => e.is(refresh)))) {
+        if (!info || (!tr.docChanged && info.chunks === value.chunks && !tr.effects.some((e) => e.is(refresh)))) {
           return value;
         }
+        // The merge view changes the text first and finds its blocks right after: until then
+        // the old ones may point beyond the end of the new text.
+        if (tr.docChanged) return { chunks: null, set: Decoration.none };
         const doc = tr.state.doc;
         const chunks = info.chunks;
         const bounds = (chunk: (typeof chunks)[number]) =>
@@ -449,7 +481,8 @@
         const marks: ReturnType<typeof Decoration.replace>["range"] extends (...a: never[]) => infer R ? R[] : never[] = [];
         // Lines of the new side that the buttons of a block act on.
         const rangesOf = (chunk: (typeof chunks)[number]): [number, number][] | null => {
-          if (side !== "b") return null;
+          // What a commit changed is history: nothing to stage or to revert.
+          if (side !== "b" || commit) return null;
           const first = doc.lineAt(Math.min(chunk.fromB, doc.length)).number;
           return chunk.toB <= chunk.fromB
             ? [[first - 1, first]]
@@ -471,15 +504,17 @@
           const hidden = to - from + 1;
           const bar = hidden >= MIN_HIDDEN && !opened.has(i - 1);
           if (bar) {
-            const owner = i ? chunks[i - 1] : null;
+            // Nothing shows that lines are hidden before the first block, or after the last one
+            // of a commit. The other bars hold the words of the block above.
+            const owner = i && (chunk || !commit) ? chunks[i - 1] : null;
             marks.push(
               Decoration.replace({
-                widget: new GapBar(hidden, i - 1, owner ? rangesOf(owner) : null, owner ? changedOf(owner) : 0, staged),
+                widget: owner ? new GapBar(hidden, i - 1, rangesOf(owner), changedOf(owner), staged) : undefined,
                 block: true,
               }).range(doc.line(from).from, doc.line(to).to),
             );
           }
-          if (i && !bar) {
+          if (i && !bar && !commit) {
             // No bar after the block above: its buttons go in a row right under it.
             const owner = chunks[i - 1];
             const b = bounds(owner);
@@ -541,26 +576,20 @@
         <Icon name="chevron" size={14} stroke={2} />
       </button>
     {/if}
-    {#if !gone}
+    {#if !gone && !commit}
       <button class="icon-btn" title="Apri il file nell'editor" onclick={() => onopen(absolute)}>
         <Icon name="pencil" size={14} />
       </button>
     {/if}
   </div>
   {#if stageError}
-    <p class="stage-note bad">{stageError}</p>
+    <p data-error class="stage-note bad">{stageError}<CopyButton text={stageError} /></p>
   {/if}
-  {#if only}
-    <div class="sides">
-      {#if only === "added"}
-        <span class="added">Nuovo file</span>
-      {:else}
-        <span class="removed">File eliminato</span>
-      {/if}
-    </div>
+  {#if only === "deleted"}
+    <div class="sides">File eliminato</div>
   {/if}
   {#if message}
-    <p class="message">{message}</p>
+    <p data-error class="message">{message}<CopyButton text={message} /></p>
   {:else if !loading && !chunks}
     <p class="note">Nessuna differenza nel contenuto.</p>
   {/if}
@@ -623,22 +652,14 @@
   }
   .sides {
     flex-shrink: 0;
+    padding: 0 14px;
     border-bottom: 1px solid var(--line);
     background: var(--bg-1);
-    color: var(--muted);
+    color: var(--red);
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.06em;
     text-transform: uppercase;
-  }
-  .sides span {
-    padding: 4px 14px;
-  }
-  .sides .added {
-    color: var(--green);
-  }
-  .sides .removed {
-    color: var(--red);
   }
   .message,
   .note {
@@ -658,10 +679,20 @@
   .merge :global(.cm-mergeViewEditor + .cm-mergeViewEditor) {
     border-left: 1px solid var(--line-2);
   }
-  /* A new file shows its text only; a deleted one shows only what it had. */
+  .merge :global(.cm-mergeViewEditors) {
+    position: relative;
+  }
+  /* A new file shows its text only; a deleted one shows only what it had. The other side keeps
+     its place at the top: with `display: none` it has no position, and the merge view, which
+     lines up the two sides, adds empty space to the one on screen. */
   .merge.added :global(.cm-mergeViewEditor:first-child),
   .merge.deleted :global(.cm-mergeViewEditor:last-child) {
-    display: none;
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 0;
+    overflow: hidden;
+    visibility: hidden;
   }
   .merge.added :global(.cm-mergeViewEditor + .cm-mergeViewEditor),
   .merge.deleted :global(.cm-mergeViewEditor + .cm-mergeViewEditor) {

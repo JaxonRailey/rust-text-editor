@@ -217,6 +217,13 @@ kbd {
   overflow-wrap: anywhere;
 }
 
+/* An error can always be selected and copied, also where the text around it cannot. */
+.error,
+[data-error] {
+  user-select: text;
+  cursor: text;
+}
+
 .muted {
   color: var(--muted);
 }

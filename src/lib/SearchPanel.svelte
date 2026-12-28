@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyButton from "./CopyButton.svelte";
   import { searchFiles, type SearchMatch, type SearchRequest, type SearchResults } from "./api";
   import FileIcon from "./FileIcon.svelte";
   import Icon from "./Icon.svelte";
@@ -202,7 +203,7 @@
   {/if}
 
   {#if error}
-    <div class="error summary">{error}</div>
+    <div class="error summary">{error}<CopyButton text={error} /></div>
   {:else if busy}
     <div class="muted summary"><span class="spinner"></span>Ricerca…</div>
   {:else if results}

@@ -12,6 +12,12 @@ export interface Change {
   code: string;
 }
 
+/** The page of the remote repository: "owner/repo" and its address. */
+export interface RemotePage {
+  label: string;
+  url: string;
+}
+
 export interface GitStatus {
   root: string;
   branch: string;
@@ -19,6 +25,10 @@ export interface GitStatus {
   ahead: number;
   behind: number;
   has_remote: boolean;
+  has_commits: boolean;
+  web: RemotePage | null;
+  /** What Git has left half way, often for a conflict. */
+  operation: "merge" | "rebase" | "cherry-pick" | "revert" | null;
   changes: Change[];
 }
 
@@ -29,6 +39,7 @@ export interface ProviderInfo {
   base_url: string;
   models: string[];
   has_key: boolean;
+  disabled: boolean;
 }
 
 /** A provider sent back to be saved. `api_key: null` keeps the stored key. */
@@ -38,6 +49,7 @@ export interface ProviderInput {
   base_url: string;
   models: string[];
   api_key: string | null;
+  disabled: boolean;
 }
 
 export interface Config {
@@ -126,13 +138,37 @@ export const replaceFiles = (
 
 export const listDir = (path: string) => invoke<Entry[]>("list_dir", { path });
 
+export type Encoding = "utf-8" | "utf-16le" | "utf-16be" | "windows-1252";
+
+/** Unsaved text of an open file, kept on disk until it is saved or thrown away. */
+export interface Draft {
+  path: string;
+  content: string;
+  eol: "\n" | "\r\n";
+  mtime: number;
+  encoding: Encoding;
+  /** Changed by the assistant and not saved by the user yet. */
+  review: boolean;
+}
+
+export const recoverySave = (drafts: Draft[]) => invoke<void>("recovery_save", { drafts });
+
+export const recoveryLoad = () => invoke<Draft[]>("recovery_load");
+
+/** Files and folders asked from outside ("Open with"), handed over once. */
+export const takeLaunchPaths = () => invoke<string[]>("take_launch_paths");
+
 export const readFile = (path: string) =>
-  invoke<{ content: string; mtime: number }>("read_file", { path });
+  invoke<{ content: string; mtime: number; encoding: Encoding }>("read_file", { path });
 
 export const readImage = (path: string) => invoke<ArrayBuffer>("read_image", { path });
 
-export const writeFile = (path: string, content: string, expectedMtime: number | null) =>
-  invoke<number>("write_file", { path, content, expectedMtime });
+export const writeFile = (
+  path: string,
+  content: string,
+  expectedMtime: number | null,
+  encoding: Encoding = "utf-8",
+) => invoke<number>("write_file", { path, content, expectedMtime, encoding });
 
 export const createFile = (dir: string, name: string) =>
   invoke<string>("create_file", { dir, name });
@@ -151,10 +187,28 @@ export const deletePath = (path: string) => invoke<void>("delete_path", { path }
 
 export const revealPath = (path: string) => invoke<void>("reveal_path", { path });
 
-export const formatRust = (code: string) => invoke<string>("format_rust", { code });
+/** `.editorconfig` and the configurations of Prettier that count for a file, nearest first. */
+export const styleFiles = (path: string) =>
+  invoke<import("./fileStyle").ConfigFile[]>("style_files", { path });
 
-export const liveStart = (root: string, page: string | null) =>
-  invoke<number>("live_start", { root, page });
+/** Every file of the folder but the ignored ones, for "open by name": paths with "/". */
+export const projectFiles = (root: string) => invoke<string[]>("project_files", { root });
+
+/** Asks for the "folder-changed" event of a folder, in place of the one before. */
+export const watchFolder = (root: string | null) => invoke<void>("watch_folder", { root });
+
+export const logError = (message: string) => invoke<void>("log_error", { message });
+
+/** `path` tells the edition, from the Cargo.toml of its package. */
+export const formatRust = (path: string, code: string) =>
+  invoke<string>("format_rust", { path, code });
+
+/** With `browser` the default browser opens too, on `page` or on the folder. */
+export const liveStart = (root: string, page: string | null, browser: boolean) =>
+  invoke<number>("live_start", { root, page, browser });
+
+/** Opens a web address in the default browser. */
+export const openPage = (url: string) => invoke<void>("open_page", { url });
 
 export const liveStop = () => invoke<void>("live_stop");
 
@@ -178,6 +232,21 @@ export interface Branch {
 }
 
 export const gitLog = (root: string) => invoke<Commit[]>("git_log", { root });
+
+/** The files a commit changed against its parent; without a parent, all its files. */
+export const gitCommitChanges = (root: string, hash: string, parent: string | null) =>
+  invoke<Change[]>("git_commit_changes", { root, hash, parent });
+
+/** The lines added and removed in each file of a commit, by path: null for a binary file. */
+export type CommitLines = Record<string, [number | null, number | null]>;
+
+/** Slower than the list of the files: Git reads them all. */
+export const gitCommitLines = (root: string, hash: string, parent: string | null) =>
+  invoke<CommitLines>("git_commit_lines", { root, hash, parent });
+
+/** The text of a file in a commit; null when the commit has no such file. */
+export const gitCommitFile = (root: string, hash: string, path: string) =>
+  invoke<string | null>("git_commit_file", { root, hash, path });
 
 export const gitBranches = (root: string) => invoke<Branch[]>("git_branches", { root });
 
@@ -210,13 +279,9 @@ export const gitUnstageLines = (root: string, path: string, ranges: [number, num
 export const gitRevertLines = (root: string, path: string, ranges: [number, number][]) =>
   invoke<void>("git_revert_lines", { root, path, ranges });
 
-/** Puts a file back as it is at HEAD; `from` is the old name of a renamed file. */
 /** Throws away the changes of some files that are not in the stage. */
 export const gitDiscard = (root: string, paths: string[]) =>
   invoke<void>("git_discard", { root, paths });
-
-export const gitRevertFile = (root: string, path: string, from: string | null) =>
-  invoke<void>("git_revert_file", { root, path, from });
 
 /** The text of a file in the index; null when the index has no such file. */
 export const gitIndexFile = (root: string, path: string) =>
@@ -226,10 +291,6 @@ export const gitIndexFile = (root: string, path: string) =>
 export const gitStageLines = (root: string, path: string, ranges: [number, number][]) =>
   invoke<string | null>("git_stage_lines", { root, path, ranges });
 
-/** Takes a file out of the index; returns the new status code. */
-export const gitUnstage = (root: string, path: string) =>
-  invoke<string | null>("git_unstage", { root, path });
-
 export const gitInit = (dir: string) => invoke<void>("git_init", { dir });
 
 export const gitClone = (url: string, parent: string) =>
@@ -237,7 +298,80 @@ export const gitClone = (url: string, parent: string) =>
 
 export const gitPush = (root: string) => invoke<void>("git_push", { root });
 
+/** Creates the repository on GitHub as `origin` and pushes, through the GitHub CLI. */
+export const gitPublish = (root: string, name: string, isPrivate: boolean) =>
+  invoke<void>("git_publish", { root, name, private: isPrivate });
+
+export const gitOpenWeb = (root: string) => invoke<void>("git_open_web", { root });
+
+/** Keeps one whole version of some files in conflict and marks them as resolved. */
+export const gitResolve = (root: string, paths: string[], theirs: boolean) =>
+  invoke<void>("git_resolve", { root, paths, theirs });
+
+/** Finishes the merge or the rebase that a conflict had stopped. */
+export const gitContinue = (root: string, message: string) =>
+  invoke<void>("git_continue", { root, message });
+
+/** Goes back to before the merge or the rebase. */
+export const gitAbort = (root: string) => invoke<void>("git_abort", { root });
+
+/** Reads the news of every remote; files and branches stay as they are. */
+export const gitFetch = (root: string) => invoke<void>("git_fetch", { root });
+
+/** The last commit, if it can be undone; the error says why it cannot. */
+export const gitUndoable = (root: string) =>
+  invoke<{ hash: string; subject: string }>("git_undoable", { root });
+
+/** Takes the last commit back, with its changes in the index. Returns its message. */
+export const gitUndoCommit = (root: string, hash: string) =>
+  invoke<string>("git_undo_commit", { root, hash });
+
+/** Changes put aside with `git stash`. */
+export interface Stash {
+  hash: string;
+  /** Seconds since 1970. */
+  time: number;
+  branch: string;
+  /** Empty when the user gave none. */
+  message: string;
+}
+
+export const gitStashes = (root: string) => invoke<Stash[]>("git_stashes", { root });
+
+/** Puts aside all the changes, new files included. */
+export const gitStash = (root: string, message: string) =>
+  invoke<void>("git_stash", { root, message });
+
+/** Brings changes back and takes them off the list; with a conflict they stay there too. */
+export const gitStashPop = (root: string, hash: string) =>
+  invoke<void>("git_stash_pop", { root, hash });
+
+export const gitStashDrop = (root: string, hash: string) =>
+  invoke<void>("git_stash_drop", { root, hash });
+
+/** Joins a branch into the current one. */
+export const gitMerge = (root: string, name: string, remote: boolean) =>
+  invoke<void>("git_merge", { root, name, remote });
+
+/** Makes a commit that takes back what another did. */
+export const gitRevert = (root: string, hash: string) => invoke<void>("git_revert", { root, hash });
+
+/** Copies a commit onto the current branch. */
+export const gitCherryPick = (root: string, hash: string) =>
+  invoke<void>("git_cherry_pick", { root, hash });
+
+/** Adds a remote and reads it; one that does not answer is not kept. */
+export const gitAddRemote = (root: string, name: string, url: string) =>
+  invoke<void>("git_add_remote", { root, name, url });
+
+/** Renames a branch. Returns the remote branch left with the old name, if there is one. */
+export const gitRenameBranch = (root: string, old: string, name: string) =>
+  invoke<string | null>("git_rename_branch", { root, old, new: name });
+
 export const gitPull = (root: string) => invoke<void>("git_pull", { root });
+
+/** Stops the commit, pull, push, publication or clone that runs in a folder. */
+export const gitCancel = (dir: string) => invoke<void>("git_cancel", { dir });
 
 export const getConfig = () => invoke<Config>("get_config");
 

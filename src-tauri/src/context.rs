@@ -1,5 +1,6 @@
 //! The files of the open folder that the chat may send: first their names, then the
 //! content of the ones the user names.
+use crate::encoding;
 use crate::search::walker;
 use serde::Serialize;
 use std::fs;
@@ -88,14 +89,13 @@ fn read(root: &str, relatives: &[String], max_total: usize) -> Context {
         let hidden = name.split(['/', '\\']).any(excluded);
         let path = crate::remote::inside(root, name).ok().filter(|_| !hidden);
         let content = path.as_deref().and_then(|p| {
-            if fs::metadata(p).ok()?.len() as usize > max_total.saturating_sub(total) {
+            let room = max_total.saturating_sub(total);
+            if fs::metadata(p).ok()?.len() as usize > room {
                 return None;
             }
-            let bytes = fs::read(p).ok()?;
-            if bytes.contains(&0) {
-                return None;
-            }
-            String::from_utf8(bytes).ok()
+            let (text, _) = encoding::decode(&fs::read(p).ok()?).ok()?;
+            // Other encodings may take more room as UTF-8.
+            (text.len() <= room).then_some(text)
         });
         match (path, content) {
             (Some(path), Some(content)) => {
@@ -164,6 +164,11 @@ mod tests {
         let read: Vec<_> = context.files.iter().map(|f| f.relative.as_str()).collect();
         assert_eq!(read, ["src/a.txt", "z.txt"]);
         assert_eq!(context.skipped, ["big.txt", "bin", ".env", "config.json", "../x"]);
+
+        // A file in Windows-1252 goes as the editor shows it.
+        fs::write(root.join("ansi.txt"), b"perch\xE9").unwrap();
+        let context = super::read(&dir, &ask(&["ansi.txt"]), 12);
+        assert_eq!(context.files[0].content, "perch\u{e9}");
         fs::remove_dir_all(root).unwrap();
     }
 }

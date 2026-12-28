@@ -57,12 +57,13 @@
       buttons[(index + step + buttons.length) % buttons.length]?.focus();
     } else if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
       event.preventDefault();
-      answer(true);
+      // As on opening: a click on the text must not turn Enter into a destructive yes.
+      answer(!(current.danger && current.confirm));
     }
   }
 </script>
 
-<!-- Capture phase: the shortcuts of the window never see the keys. -->
+<!-- Capture phase: the field behind the dialog never sees the keys. -->
 <svelte:window onkeydowncapture={keydown} />
 
 {#if current}
@@ -80,7 +81,7 @@
         <span class="badge"><Icon name={icons[kind]} size={18} stroke={1.8} /></span>
         <h2 id="dialog-title">{current.title ?? titles[current.kind ?? (current.confirm ? "warning" : "info")]}</h2>
       </div>
-      <p id="dialog-text">{current.message}</p>
+      <p data-error id="dialog-text">{current.message}</p>
       <div class="actions">
         {#if current.confirm}
           <button class="secondary" onclick={() => answer(false)}>{current.cancelLabel ?? "Annulla"}</button>

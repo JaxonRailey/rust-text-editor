@@ -1033,7 +1033,7 @@ pub struct McpFile {
     text: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mcp_load(app: AppHandle) -> Result<McpFile, String> {
     let file = path(&app)?;
     // Written the first time, so it can be opened in the editor.
@@ -1041,7 +1041,7 @@ pub fn mcp_load(app: AppHandle) -> Result<McpFile, String> {
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        fs::write(&file, TEMPLATE).map_err(|e| e.to_string())?;
+        crate::disk::write(&file, TEMPLATE.as_bytes()).map_err(|e| e.to_string())?;
     }
     Ok(McpFile {
         path: file.to_string_lossy().into_owned(),
@@ -1049,14 +1049,14 @@ pub fn mcp_load(app: AppHandle) -> Result<McpFile, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mcp_save(app: AppHandle, state: State<'_, McpState>, text: String) -> Result<(), String> {
     parse(&text)?;
     let path = path(&app)?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    fs::write(path, &text).map_err(|e| e.to_string())?;
+    crate::disk::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
     // Stops at once the servers that were removed, changed or turned off.
     state.slots(&text)?;
     Ok(())
@@ -1083,7 +1083,7 @@ impl ServerStatus {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mcp_status(app: AppHandle, state: State<'_, McpState>) -> Result<Vec<ServerStatus>, String> {
     state.status(&read(&app)?)
 }

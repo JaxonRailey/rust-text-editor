@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import CopyButton from "./CopyButton.svelte";
   import { readImage } from "./api";
 
   let { path, version }: { path: string; version: number } = $props();
@@ -57,7 +58,7 @@
 
 <div class="view">
   {#if error}
-    <p class="message">{error}</p>
+    <p data-error class="message">{error}<CopyButton text={error} /></p>
   {:else if url}
     <div class="stage" class:fit>
       <!-- svelte-ignore a11y_click_events_have_key_events -->

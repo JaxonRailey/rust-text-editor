@@ -1,34 +1,46 @@
 <script lang="ts">
   import "@fontsource-variable/fira-code";
   import "../app.css";
-  import { onMount, tick, untrack } from "svelte";
+  import { flushSync, onMount, tick, untrack } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import Dialog from "$lib/Dialog.svelte";
-  import { ask } from "$lib/dialogs.svelte";
+  import { ask, dialogs } from "$lib/dialogs.svelte";
   import { checkForUpdate } from "$lib/update";
+  import CopyButton from "$lib/CopyButton.svelte";
   import ActivityBar, { type View } from "$lib/ActivityBar.svelte";
   import {
     baseName,
     deletePath,
     fileMtimes,
+    gitCancel,
     gitClone,
+    gitOpenWeb,
+    type RemotePage,
     liveStart,
     listDir,
     liveStop,
+    openPage,
     projectFile,
     readFile,
+    recoveryLoad,
+    recoverySave,
+    takeLaunchPaths,
+    type Draft,
+    type Encoding,
     replaceFiles,
     replaceText,
     telegramSetRoot,
     telegramSendFile,
     telegramStatus,
     type TelegramStatus,
+    watchFolder,
     within,
     writeFile,
     type Change,
+    type Commit,
     type SearchMatch,
     type SearchRequest,
   } from "$lib/api";
@@ -40,6 +52,9 @@
   import SettingsView from "$lib/SettingsView.svelte";
   import FileIcon from "$lib/FileIcon.svelte";
   import { canFormat } from "$lib/format";
+  import { isConflict } from "$lib/gitView";
+  import { watchErrors } from "$lib/errorLog";
+  import QuickOpen from "$lib/QuickOpen.svelte";
   import { isMarkdown } from "$lib/markdownPreview";
   import Icon from "$lib/Icon.svelte";
   import { chordCommands } from "$lib/editorKeys";
@@ -57,6 +72,8 @@
   import Terminal from "$lib/Terminal.svelte";
   import ImageView, { isImageFile } from "$lib/ImageView.svelte";
   import SvgPreview, { isSvg } from "$lib/SvgPreview.svelte";
+  import BrowserView from "$lib/BrowserView.svelte";
+  import { livePage } from "$lib/address";
 
   /** A terminal opened as an editor tab. `path` is a key, not a file. */
   interface TermTab {
@@ -78,7 +95,7 @@
     path: string;
     title: string;
   }
-  /** The changes of a file against HEAD, shown as a tab. */
+  /** The changes of a file, not committed yet or of a commit, shown as a tab. */
   interface DiffTab {
     kind: "diff";
     path: string;
@@ -90,6 +107,8 @@
     code: string;
     /** True: the staged changes (HEAD against the index). */
     staged: boolean;
+    /** The commit the changes belong to; null for those not committed yet. */
+    commit: { hash: string; parent: string | null } | null;
   }
   /** An image file, shown as a preview. `path` is the file. */
   interface ImageTab {
@@ -97,17 +116,29 @@
     path: string;
     title: string;
   }
-  type Tab = Doc | TermTab | GraphTab | SettingsTab | DiffTab | ImageTab;
+  /** A web page in a frame: the one of the live server, or any address. */
+  interface BrowserTab {
+    kind: "browser";
+    path: string;
+    title: string;
+    /** The address to load; "" shows an empty page. */
+    url: string;
+    /** Grows at each load, so the same address can load again. */
+    loads: number;
+  }
+  type Tab = Doc | TermTab | GraphTab | SettingsTab | DiffTab | ImageTab | BrowserTab;
   const isDoc = (tab: Tab): tab is Doc => !("kind" in tab);
   const isDiff = (tab: Tab): tab is DiffTab => "kind" in tab && tab.kind === "diff";
   const isTerm = (tab: Tab): tab is TermTab => "kind" in tab && tab.kind === "terminal";
   const isPic = (tab: Tab): tab is ImageTab => "kind" in tab && tab.kind === "image";
+  const isBrowser = (tab: Tab): tab is BrowserTab => "kind" in tab && tab.kind === "browser";
   /** The last open folder, saved between sessions. */
   const FOLDER_KEY = "workspace.folder";
   /** The files open when the app closed, restored with the folder. */
   const TABS_KEY = "workspace.tabs";
   const GRAPH = "git:graph";
   const SETTINGS = "app:settings";
+  const BROWSER = "app:browser";
 
   let root = $state<string | null>(null);
   let tabs = $state<Tab[]>([]);
@@ -169,20 +200,27 @@
     localStorage.setItem(WIDTHS_KEY, JSON.stringify({ left: leftWidth, right: rightWidth }));
   });
   let branch = $state<string | null>(null);
+  /** Page of the remote repository, shown in the status bar. */
+  let remote = $state<RemotePage | null>(null);
   /** True after Ctrl+K, while waiting for the second key. */
   let pending = $state(false);
   let editor = $state<Editor>();
-  /** The file shown in the second pane of the split view. */
+  /** The tab shown in the right pane of the split view: a file, a terminal or the browser. */
   let splitPath = $state<string | null>(null);
   let splitEditor = $state<Editor>();
-  /** True while the second pane has the focus: save and format act on its file. */
+  /** True while the right pane has the focus: the shortcuts act on its tab. */
   let splitFocused = $state(false);
+  /** Files, terminals and the browser can stay side by side; the other tabs take the whole width. */
+  const canSplit = (tab: Tab | null | undefined) => !!tab && (isDoc(tab) || isTerm(tab) || isBrowser(tab));
   const splitDoc = $derived(docs.find((d) => d.path === splitPath) ?? null);
-  const focusedDoc = () => (splitFocused && splitDoc ? splitDoc : active);
-  const focusedEditor = () => (splitFocused && splitDoc ? splitEditor : editor);
+  const focusedTab = () => (splitFocused && splitOn ? splitTab : activeTab);
+  const focusedDoc = () => (splitFocused && splitOn && splitDoc ? splitDoc : active);
+  const focusedEditor = () => (splitFocused && splitOn && splitDoc ? splitEditor : editor);
+  /** A terminal or the browser in the right pane. It exists once, so it cannot be on the left too. */
+  const onRight = (path: string) => splitOn && path === splitPath && !splitDoc;
 
   function openSplit(path: string) {
-    if (docs.some((d) => d.path === path)) splitPath = path;
+    if (canSplit(tabs.find((t) => t.path === path))) splitPath = path;
   }
 
   function closeSplit() {
@@ -190,9 +228,66 @@
     splitFocused = false;
   }
 
+  /** Puts a tab in the right pane. */
+  function placeRight(tab: Tab) {
+    if (onRight(tab.path)) return;
+    if (!canSplit(activeTab) || (!isDoc(tab) && tab.path === activePath)) {
+      // The left pane takes the tab of the right one, or the last one used.
+      const other =
+        (splitPath !== tab.path && splitPath) ||
+        recent.find((p) => p !== tab.path && canSplit(tabs.find((t) => t.path === p)));
+      if (other) {
+        splitPath = tab.path;
+        activate(other);
+      } else {
+        // Nothing to put beside it: a file is shown twice, a terminal gets a new one.
+        activate(tab.path);
+        if (isTerm(tab)) splitTerminal();
+        else if (isDoc(tab)) openSplit(tab.path);
+        return;
+      }
+    } else openSplit(tab.path);
+    focusRight();
+  }
+
+  /** Puts a tab in the left pane; one that was on the right changes place with the one there. */
+  function placeLeft(tab: Tab) {
+    const before = activeTab;
+    if (onRight(tab.path)) splitPath = before?.path ?? null;
+    // With no split yet, the tab in front goes to the right.
+    else if (!splitPath && before && before.path !== tab.path) openSplit(before.path);
+    activate(tab.path);
+  }
+
+  /** Opens a new terminal in the right pane. */
+  function splitTerminal() {
+    const path = addTerminal();
+    if (path) splitPath = path;
+  }
+
+  /** A file is shown twice, a terminal gets a new one beside it, the browser goes to the right. */
   function toggleSplit() {
-    if (splitPath) closeSplit();
+    if (splitOn) closeSplit();
+    else if (activeTab && isTerm(activeTab)) splitTerminal();
+    else if (activeTab && isBrowser(activeTab)) placeRight(activeTab);
     else if (active) openSplit(active.path);
+  }
+
+  function focusTab(path: string, right: boolean) {
+    splitFocused = right;
+    void tick().then(() => {
+      if (docs.some((d) => d.path === path)) (right ? splitEditor : editor)?.focus();
+      else if (terms.some((t) => t.path === path)) termViews[path]?.focus();
+      else bodyEl.querySelector<HTMLElement>(".browser input")?.focus();
+    });
+  }
+
+  function focusLeft() {
+    if (activeTab && canSplit(activeTab)) focusTab(activeTab.path, false);
+  }
+
+  function focusRight() {
+    if (splitOn && splitPath) focusTab(splitPath, true);
   }
 
   /**
@@ -218,7 +313,7 @@
   let bodyEl: HTMLDivElement;
   /** A see-through copy of the tab, following the pointer. */
   let ghostEl: HTMLElement | null = null;
-  /** Beyond this distance from the strip (px) a document tab can leave it, to split the view. */
+  /** Beyond this distance from the strip (px) a tab can leave it, to split the view. */
   const LEAVE_STRIP = 48;
 
   function makeGhost(tabEl: HTMLElement, rect: DOMRect) {
@@ -302,7 +397,7 @@
     if (event.clientX < box.left + 24) tabsEl.scrollLeft -= 12;
     else if (event.clientX > box.right - 24) tabsEl.scrollLeft += 12;
     const body = bodyEl.getBoundingClientRect();
-    const free = isDoc(tabs[tabDrag.from]) && !inside(box, event.clientX, event.clientY, LEAVE_STRIP);
+    const free = canSplit(tabs[tabDrag.from]) && !inside(box, event.clientX, event.clientY, LEAVE_STRIP);
     if (ghostEl) {
       const slot = tabDrag.rects[tabDrag.from];
       if (free) {
@@ -333,17 +428,11 @@
     tabDrag = null;
   }
 
-  /** A tab dropped on a half of the editor: the file goes to that side. */
+  /** A tab dropped on a half of the editor goes to that side. */
   function dropOnEditor(tab: Tab, zone: "left" | "right") {
-    if (!isDoc(tab)) return;
-    if (zone === "right") openSplit(tab.path);
-    else if (splitPath) activate(tab.path);
-    else {
-      // With no split yet, the file goes to the left and the one in front to the right.
-      const before = active;
-      activate(tab.path);
-      if (before && before.path !== tab.path) openSplit(before.path);
-    }
+    if (!canSplit(tab)) return;
+    if (zone === "right") placeRight(tab);
+    else placeLeft(tab);
   }
 
   function tabUp() {
@@ -371,10 +460,19 @@
   const activeTab = $derived(tabs.find((t) => t.path === activePath) ?? null);
   /** The active file; null when no tab, a terminal or the graph is active. */
   const active = $derived(activeTab && isDoc(activeTab) ? activeTab : null);
+  const splitTab = $derived(tabs.find((t) => t.path === splitPath) ?? null);
+  /** Both panes are visible. A tab that takes the whole width hides the right one for a while. */
+  const splitOn = $derived(
+    !!splitTab && canSplit(activeTab) && (isDoc(splitTab) || splitTab.path !== activePath),
+  );
+  /** The file in view: the one on the left, or the one beside a terminal or the browser. */
+  const shownDoc = $derived(active ?? (splitOn ? splitDoc : null));
   /** The SVG shown live beside the editor; not in the split view, where the room is short. */
-  const svgDoc = $derived(active && isSvg(active.path) && !active.svgHidden && !splitDoc ? active : null);
+  const svgDoc = $derived(active && isSvg(active.path) && !active.svgHidden && !splitOn ? active : null);
   const dirty = (tab: Tab) => isDoc(tab) && tab.content !== tab.saved;
+  const graphOpen = $derived(tabs.some((t) => t.path === GRAPH));
   const settingsOpen = $derived(tabs.some((t) => t.path === SETTINGS));
+  const browserTab = $derived(tabs.find(isBrowser) ?? null);
   // The editor stays mounted while another kind of tab is in front, so it keeps the undo history.
   let lastDoc = $state<Doc | null>(null);
   $effect(() => {
@@ -399,6 +497,14 @@
 
   let telegram = $state<TelegramStatus>({ state: "off", bot: null, code: null, message: null });
   $effect(() => void telegramSetRoot(root));
+
+  // One request after the other, or an old folder could stay watched. A folder that cannot be
+  // watched is read again when the window comes back in front.
+  let watching = Promise.resolve();
+  $effect(() => {
+    const folder = root;
+    watching = watching.then(() => watchFolder(folder).catch(() => {}));
+  });
 
   const paired = $derived(prefs.telegram && telegram.state === "connected");
 
@@ -437,7 +543,8 @@
     }
   }
 
-  function showDiskText(doc: Doc, file: { content: string; mtime: number }) {
+  function showDiskText(doc: Doc, file: { content: string; mtime: number; encoding: Encoding }) {
+    doc.encoding = file.encoding;
     doc.eol = file.content.includes("\r\n") ? "\r\n" : "\n";
     doc.content = doc.saved = file.content.replace(/\r\n?/g, "\n");
     doc.mtime = file.mtime;
@@ -521,6 +628,8 @@
       activate(doc.path);
       await tick();
       editor?.apply(doc.path, applyEdits(doc.content, item.edits));
+      // The user reads the change before it reaches the disk.
+      doc.review = true;
     }
     version++;
     await tick();
@@ -606,6 +715,8 @@
   let cloneOpen = $state(false);
   let cloneUrl = $state("");
   let cloning = $state(false);
+  /** Folder that receives the clone in progress. */
+  let cloneParent = "";
   let cloneInput = $state<HTMLInputElement>();
 
   async function toggleClone() {
@@ -622,6 +733,7 @@
     if (!parent) return;
     error = "";
     cloning = true;
+    cloneParent = parent;
     try {
       setRoot(await gitClone(url, parent));
       cloneOpen = false;
@@ -643,7 +755,11 @@
   let livePort = $state<number | null>(null);
   let liveBusy = false;
 
-  async function toggleLive() {
+  /** The page to show first: the HTML file in front, or the index of the folder. */
+  const frontPage = () => (active && /\.html?$/i.test(active.path) ? active.path : null);
+
+  /** Starts the server, or stops it when it runs. With `browser` the default browser opens too. */
+  async function switchLive(page: string | null, browser: boolean) {
     if (liveBusy || !root) return;
     liveBusy = true;
     error = "";
@@ -652,9 +768,8 @@
         await liveStop();
         livePort = null;
       } else {
-        const page = active && /\.html?$/i.test(active.path) ? active.path : null;
         const folder = root;
-        const port = await liveStart(folder, page);
+        const port = await liveStart(folder, page, browser);
         // The folder may have changed while the server was starting.
         if (root === folder) livePort = port;
         else await liveStop();
@@ -666,16 +781,52 @@
     }
   }
 
+  const toggleLive = () => switchLive(frontPage(), true);
+
+  /** Opens the browser tab on the page of the project, or shows the one already open. */
+  async function openBrowser() {
+    const page = frontPage();
+    const fresh = !browserTab;
+    if (fresh) tabs.push({ kind: "browser", path: BROWSER, title: "Browser", url: "", loads: 0 });
+    activate(BROWSER);
+    if (fresh) await showProject(page);
+  }
+
+  function browse(url: string) {
+    if (!browserTab) return;
+    browserTab.url = url;
+    browserTab.loads++;
+  }
+
+  /** Shows a page of the open folder in the browser tab, starting the server if needed. */
+  async function showProject(page: string | null = null) {
+    const folder = root;
+    if (!folder) return;
+    if (!livePort) await switchLive(page, false);
+    if (livePort && root === folder) browse(livePage(livePort, folder, page));
+  }
+
   function setRoot(folder: string | null) {
+    // The panels of the open folder stay as they are, and only read it again.
+    if (folder && root && samePath(folder, root)) {
+      quickOpen = false;
+      version++;
+      return;
+    }
     if (livePort && folder !== root) {
+      // The next folder may get the same port: the tab would show a page of the old one.
+      if (browserTab?.url.startsWith(livePage(livePort, "", null))) removeTab(browserTab);
       livePort = null;
       void liveStop();
     }
     root = folder;
+    // The box lists the files of the folder before.
+    quickOpen = false;
     if (folder) localStorage.setItem(FOLDER_KEY, folder);
     else localStorage.removeItem(FOLDER_KEY);
     changes = 0;
     branch = null;
+    remote = null;
   }
 
   /** Opens the folder of the last session, unless it is gone. */
@@ -699,7 +850,8 @@
       root,
       files,
       active: activePath && files.includes(activePath) ? activePath : null,
-      split: splitPath,
+      // Terminals and the browser do not come back.
+      split: splitPath && files.includes(splitPath) ? splitPath : null,
     };
     if (tabsRestored) localStorage.setItem(TABS_KEY, JSON.stringify(saved));
   });
@@ -746,12 +898,12 @@
     }
     if (!tabs.some((d) => d.path === path)) {
       try {
-        const { content, mtime } = await readFile(path);
+        const { content, mtime, encoding } = await readFile(path);
         const eol = content.includes("\r\n") ? "\r\n" : "\n";
         const text = content.replace(/\r\n?/g, "\n");
         // A second click may have opened the file while this one was reading.
         if (!tabs.some((d) => d.path === path)) {
-          tabs.push({ path, content: text, saved: text, eol, mtime });
+          tabs.push({ path, content: text, saved: text, eol, mtime, encoding });
         }
       } catch (e) {
         error = `${baseName(path)}: ${e}`;
@@ -762,8 +914,14 @@
   }
 
   function activate(path: string, focus = true) {
-    activePath = path;
     recent = [path, ...recent.filter((p) => p !== path)];
+    // Already in view on the right: it stays there.
+    if (onRight(path)) {
+      if (focus) focusRight();
+      return;
+    }
+    activePath = path;
+    splitFocused = false;
     if (terms.some((t) => t.path === path)) void tick().then(() => termViews[path]?.focus());
     else if (focus && docs.some((d) => d.path === path)) void tick().then(() => editor?.focus());
   }
@@ -776,16 +934,22 @@
     activate(GRAPH);
   }
 
-  /** Unsaved text survives a branch change, but no longer matches the files. */
-  async function confirmSwitch() {
+  /** Unsaved text survives a branch change or a merge, but no longer matches the files. */
+  async function confirmSwitch(action = "Fare lo switch") {
     return (
       !docs.some(dirty) ||
-      (await ask("Ci sono file non salvati. Cambiare branch lasciandoli aperti?", { kind: "warning" }))
+      (await ask(`Ci sono file non salvati. ${action} lasciandoli aperti?`, { kind: "warning" }))
     );
   }
 
   /** Opens the changes of a file in a tab, or shows the one already open. */
-  function openDiff(repo: string, change: Change, staged: boolean) {
+  async function openDiff(repo: string, change: Change, staged: boolean) {
+    // A conflict is solved in the file. Without the file there is only the diff.
+    if (isConflict(change.code)) {
+      const file = `${repo}/${change.path}`.replaceAll("/", "\\");
+      const [time] = await fileMtimes([file]).catch(() => [null]);
+      if (time !== null) return openFile(openDoc(file)?.path ?? file);
+    }
     const path = `diff:${repo}|${staged ? "s" : "u"}|${change.path}`;
     if (!tabs.some((t) => t.path === path)) {
       tabs.push({
@@ -797,20 +961,49 @@
         from: change.orig_path,
         code: change.code,
         staged,
+        commit: null,
       });
     }
     activate(path);
   }
 
-  /** The unsaved text of a file open in the editor, which the diff compares. */
-  function liveText(repo: string, rel: string) {
-    const same = (p: string) => p.replaceAll("/", "\\").toLowerCase();
-    const path = same(`${repo}/${rel}`);
-    return docs.find((d) => same(d.path) === path)?.content ?? null;
+  /** Opens what a commit changed in a file, or shows the tab already open. */
+  function openCommitDiff(repo: string, commit: Commit, change: Change) {
+    const path = `diff:${repo}|${commit.hash}|${change.path}`;
+    if (!tabs.some((t) => t.path === path)) {
+      tabs.push({
+        kind: "diff",
+        path,
+        title: `${baseName(change.path)} (${commit.hash.slice(0, 7)})`,
+        repo,
+        rel: change.path,
+        from: change.orig_path,
+        code: change.code,
+        staged: false,
+        commit: { hash: commit.hash, parent: commit.parents[0] ?? null },
+      });
+    }
+    activate(path);
   }
 
-  function newTerminal() {
-    if (!prefs.terminal) return;
+  function diffTitle(tab: DiffTab) {
+    if (tab.commit) return `${tab.rel} — modifiche del commit ${tab.commit.hash.slice(0, 7)}`;
+    return tab.staged
+      ? `${tab.rel} — modifiche in stage (HEAD e indice)`
+      : `${tab.rel} — modifiche non in stage (indice e albero di lavoro)`;
+  }
+
+  /** The open tab of a file of the repository. */
+  const repoDoc = (repo: string, rel: string) => docs.find((d) => samePath(d.path, `${repo}/${rel}`));
+
+  /** The unsaved text of a file open in the editor, which the diff compares. */
+  function liveText(repo: string, rel: string) {
+    return repoDoc(repo, rel)?.content ?? null;
+  }
+
+  /** Adds the tab of a new terminal and returns its key. */
+  function addTerminal() {
+    if (!prefs.terminal) return null;
     termCount++;
     const path = `terminal:${termCount}`;
     tabs.push({
@@ -820,7 +1013,12 @@
       cwd: root,
       exited: false,
     });
-    activate(path);
+    return path;
+  }
+
+  function newTerminal() {
+    const path = addTerminal();
+    if (path) activate(path);
   }
 
   /**
@@ -828,8 +1026,12 @@
    * When a terminal is already in front, goes back to the previous tab.
    */
   function toggleTerminal() {
-    if (activeTab && isTerm(activeTab)) {
-      const back = recent.find((p) => p !== activePath && !terms.some((t) => t.path === p));
+    const front = focusedTab();
+    const leftTerm = !!activeTab && isTerm(activeTab);
+    // From a terminal beside another tab, back to that tab.
+    if (front && isTerm(front) && !leftTerm) return focusLeft();
+    if (front && isTerm(front)) {
+      const back = recent.find((p) => p !== activePath && !onRight(p) && !terms.some((t) => t.path === p));
       // With no file open, the welcome screen comes back; the terminal keeps running.
       if (back) activate(back);
       else activePath = null;
@@ -840,32 +1042,171 @@
     else newTerminal();
   }
 
-  async function save(doc: Doc, force = false) {
+  // One write at a time for each file: two together would report a false change.
+  const saving = new WeakMap<Doc, Promise<void>>();
+
+  /** `auto` is the automatic save: it never asks, and never brings a file back. */
+  function save(doc: Doc, auto = false) {
+    const next = (saving.get(doc) ?? Promise.resolve()).then(() => write(doc, auto));
+    saving.set(doc, next.catch(() => {}));
+    return next;
+  }
+
+  async function write(doc: Doc, auto: boolean, force = false): Promise<void> {
+    if (auto) {
+      const [time] = await fileMtimes([doc.path]);
+      // Saved, closed or deleted in the meantime.
+      if (time === null || !tabs.includes(doc) || !dirty(doc) || doc.review) return;
+    }
     const text = doc.content;
+    const name = baseName(doc.path);
     try {
       doc.mtime = await writeFile(
         doc.path,
         text.replaceAll("\n", doc.eol),
         force ? null : doc.mtime,
+        doc.encoding,
       );
       doc.saved = text;
-      error = "";
+      // The assistant may have changed the file again during the write: that part still waits.
+      if (!auto && doc.content === text) doc.review = false;
+      if (!auto) error = "";
       version++;
       if (doc.path === settingsFile.path) await loadSettings();
     } catch (e) {
-      if (e !== "CHANGED") {
+      if (e === "CHANGED") {
+        if (auto) error = `${name}: cambiato sul disco, non salvato in automatico.`;
+        else if (
+          await ask("Il file è cambiato sul disco. Sovrascriverlo?", {
+            title: "File modificato",
+            kind: "warning",
+            okLabel: "Sovrascrivi",
+            danger: true,
+          })
+        ) {
+          await write(doc, false, true);
+        }
+      } else if (e === "UNENCODABLE") {
+        if (auto) error = `${name}: ha caratteri fuori da Windows-1252. Salva con Ctrl+S.`;
+        else if (
+          await ask(`${name} è in Windows-1252, che non ha tutti i caratteri scritti. Salvarlo in UTF-8?`, {
+            title: "Codifica del file",
+            kind: "warning",
+            okLabel: "Salva in UTF-8",
+          })
+        ) {
+          doc.encoding = "utf-8";
+          await write(doc, false, force);
+        }
+      } else {
         error = `Salvataggio fallito: ${e}`;
-      } else if (
-        await ask("Il file è cambiato sul disco. Sovrascriverlo?", {
-          title: "File modificato",
-          kind: "warning",
-          okLabel: "Sovrascrivi",
-          danger: true,
-        })
-      ) {
-        await save(doc, true);
       }
     }
+  }
+
+  /** The preferences are not saved halfway: a broken JSON turns the features off. */
+  const samePath = (a: string, b: string) =>
+    a.replaceAll("/", "\\").toLowerCase() === b.replaceAll("/", "\\").toLowerCase();
+
+  // A change of the assistant that was undone or replaced needs no reading any more.
+  $effect(() => {
+    for (const doc of docs) if (doc.review && !dirty(doc)) doc.review = false;
+  });
+
+  // Automatic save, one second after the last change. Files changed by the assistant wait
+  // for the user to save them.
+  $effect(() => {
+    if (!prefs.autoSave) return;
+    const waiting = docs.filter((d) => dirty(d) && !d.review && !samePath(d.path, settingsFile.path));
+    if (!waiting.length) return;
+    const timer = setTimeout(() => untrack(() => waiting.forEach((d) => void save(d, true))), 1000);
+    return () => clearTimeout(timer);
+  });
+
+  /** Drafts are written only after the old ones are back, or they would be lost. */
+  let draftsReady = $state(false);
+  let draftQueue = Promise.resolve(true);
+
+  const currentDrafts = (): Draft[] =>
+    docs
+      .filter(dirty)
+      .map(({ path, content, eol, mtime, encoding, review }) => ({ path, content, eol, mtime, encoding, review: !!review }));
+
+  /** False when they could not be written. */
+  function storeDrafts(drafts: Draft[]) {
+    draftQueue = draftQueue.then(() =>
+      recoverySave(drafts).then(
+        () => true,
+        (e) => {
+          error = `Bozze non salvate: ${e}`;
+          return false;
+        },
+      ),
+    );
+    return draftQueue;
+  }
+
+  $effect(() => {
+    if (!draftsReady) return;
+    const drafts = currentDrafts();
+    const timer = setTimeout(() => void storeDrafts(drafts), 1000);
+    return () => clearTimeout(timer);
+  });
+
+  /** Brings back the unsaved text of the last time, whatever folder is open. */
+  async function restoreDrafts() {
+    // The tab in front stays the one of the last session.
+    const front = activePath;
+    try {
+      for (const draft of await recoveryLoad()) {
+        await openFile(draft.path, false);
+        // A file that is gone still gets its tab: saving creates it again.
+        if (!openDoc(draft.path)) tabs.push({ ...draft, content: "", saved: "" });
+        const doc = openDoc(draft.path)!;
+        const disk = doc.content;
+        doc.content = draft.content;
+        // The old date stays with the old text, so a change on disk is noticed.
+        if (draft.content !== disk) {
+          doc.mtime = draft.mtime;
+          doc.eol = draft.eol;
+          doc.encoding = draft.encoding;
+          doc.review = draft.review;
+        }
+        editor?.reload(doc);
+        splitEditor?.reload(doc);
+        activate(doc.path, false);
+      }
+      if (front) activate(front, false);
+      error = "";
+      draftsReady = true;
+    } catch (e) {
+      error = String(e);
+      // A damaged file is set aside: a second reading finds nothing, and writing is safe.
+      draftsReady = await recoveryLoad().then(
+        (left) => !left.length,
+        () => false,
+      );
+    }
+  }
+
+  /** True once the last session is back: what comes from outside opens after it. */
+  let started = false;
+
+  async function openLaunched() {
+    const paths = await takeLaunchPaths();
+    if (!paths.length) return;
+    const before = error;
+    // A file already open keeps its tab, however its path is written.
+    await openDropped(paths.map((path) => openDoc(path)?.path ?? path));
+    error = [before, error].filter(Boolean).join("\n");
+  }
+
+  async function restoreSession() {
+    await restoreFolder();
+    await restoreTabs();
+    await restoreDrafts();
+    started = true;
+    await openLaunched();
   }
 
   /** Closes a tab. Closing a terminal ends its shell. */
@@ -882,7 +1223,9 @@
       return;
     }
     if (isDoc(tab) && tabs.includes(tab)) closed.push(tab.path);
+    const wasRight = splitOn && splitFocused && tab.path === splitPath;
     removeTab(tab);
+    if (wasRight) focusLeft();
   }
 
   function removeTab(tab: Tab) {
@@ -893,13 +1236,37 @@
     if (tab.path === splitPath) closeSplit();
     recent = recent.filter((p) => p !== tab.path);
     if (activePath !== tab.path) return;
-    const next = tabs[Math.min(index, tabs.length - 1)];
+    // The terminal or the browser on the right stays there while another tab can take the left.
+    const free = tabs.filter((t) => t.path !== splitPath || isDoc(t));
+    const next = free.find((t) => tabs.indexOf(t) >= index) ?? free.at(-1) ?? tabs[0];
+    if (next && next.path === splitPath && !isDoc(next)) closeSplit();
     if (next) activate(next.path);
     else activePath = null;
   }
 
+  /** Tabs left open on files that are gone, whose paths a rename or a move is about to take. */
+  const replacedTabs = (from: string, to: string) =>
+    tabs.filter(
+      (t) =>
+        (isDoc(t) || isPic(t)) &&
+        !within(t.path, from) &&
+        tabs.some((o) => within(o.path, from) && samePath(to + o.path.slice(from.length), t.path)),
+    );
+
+  /** Why a file or folder cannot get a new path, or null when it can. */
+  function renameProblem(from: string, to: string) {
+    const lost = replacedTabs(from, to).find(dirty);
+    return lost ? `${baseName(lost.path)} è aperto con modifiche non salvate: salvalo o chiudi la scheda.` : null;
+  }
+
   /** A file or folder got a new path: open tabs follow it. */
   function renamed(from: string, to: string) {
+    const gone = replacedTabs(from, to);
+    if (gone.length) {
+      for (const tab of gone) removeTab(tab);
+      // The editors must leave the old file before another one takes its path.
+      flushSync();
+    }
     const map = (path: string) => (within(path, from) ? to + path.slice(from.length) : path);
     editor?.rename(map);
     splitEditor?.rename(map);
@@ -940,7 +1307,8 @@
     }
     error = "";
     try {
-      await (splitFocused && splitDoc?.path === doc.path ? splitEditor : editor)?.format();
+      const note = await (splitFocused && splitDoc?.path === doc.path ? splitEditor : editor)?.format();
+      if (note) error = note;
     } catch (e) {
       // Prettier adds a code frame after the first line.
       const message = String(e instanceof Error ? e.message : e).split("\n")[0];
@@ -962,15 +1330,28 @@
 
   let tabMenu: ContextMenu;
 
+  function errorMenu(event: MouseEvent) {
+    const box = (event.target as Element | null)?.closest?.<HTMLElement>(".error, [data-error]");
+    if (!box) return;
+    const selection = getSelection();
+    const picked = selection && box.contains(selection.anchorNode) ? selection.toString() : "";
+    const text = picked || box.innerText.trim();
+    const all = box.id === "dialog-text" ? "Copia il testo" : "Copia l'errore";
+    void tabMenu.show(event, [
+      { label: picked ? "Copia la selezione" : all, run: () => void navigator.clipboard.writeText(text) },
+    ]);
+  }
+
   function showTabMenu(event: MouseEvent, tab: Tab) {
-    const doc = isDoc(tab) ? tab : null;
+    // The browser alone has nothing to stay beside.
+    const pair = !isBrowser(tab) || tabs.some((t) => t.path !== tab.path && canSplit(t));
     void tabMenu.show(event, [
       { label: "Chiudi", keys: "Ctrl+W", run: () => void close(tab) },
-      ...(doc
+      ...(canSplit(tab) && pair
         ? [
-            splitPath === doc.path
+            splitOn && splitPath === tab.path
               ? { label: "Chiudi la divisione", keys: "Ctrl+\\", run: closeSplit }
-              : { label: "Dividi a destra", keys: "Ctrl+\\", run: () => openSplit(doc.path) },
+              : { label: "Dividi a destra", run: () => placeRight(tab) },
           ]
         : []),
       { label: "Chiudi le altre", disabled: tabs.length < 2, run: () => void closeAll(tab) },
@@ -992,8 +1373,13 @@
   }
 
   /** Index of the tab `step` places away from the active one, wrapping around. */
-  const neighbour = (step: number) =>
-    (tabs.findIndex((d) => d.path === activePath) + step + tabs.length) % tabs.length;
+  const neighbour = (step: number) => {
+    let i = tabs.findIndex((d) => d.path === activePath);
+    // A tab that is only on the right is skipped, or the walk would stop there.
+    do i = (i + step + tabs.length) % tabs.length;
+    while (onRight(tabs[i].path));
+    return i;
+  };
 
   function moveTab(step: number) {
     const from = tabs.findIndex((d) => d.path === activePath);
@@ -1005,9 +1391,10 @@
 
   /** Ctrl+Tab walks the recently used tabs until Ctrl is released. */
   function cycleTabs(step: number) {
-    if (recent.length < 2) return;
-    cycle = (cycle + step + recent.length) % recent.length;
-    activePath = recent[cycle];
+    const left = recent.filter((p) => !onRight(p));
+    if (left.length < 2) return;
+    cycle = (cycle + step + left.length) % left.length;
+    activePath = left[cycle];
   }
 
   function keyup(event: KeyboardEvent) {
@@ -1023,6 +1410,7 @@
     if (!prefs.git) {
       changes = 0;
       branch = null;
+      remote = null;
       const graph = tabs.find((t) => t.path === GRAPH);
       if (graph) untrack(() => removeTab(graph));
       for (const tab of diffs) untrack(() => removeTab(tab));
@@ -1057,6 +1445,26 @@
     if (activePath === path) editor?.reveal(match.line, match.column, match.length);
   }
 
+  /** "Open by name", over the editor. */
+  let quickOpen = $state(false);
+  const recentFiles = $derived.by(() => {
+    const folder = root;
+    if (!folder) return [];
+    // The file in front is the last one the user wants to go to.
+    const files = recent.filter((p) => p !== activePath && within(p, folder));
+    return files.map((p) => p.slice(folder.length).replace(/^[\\/]+/, "").replaceAll("\\", "/"));
+  });
+
+  async function openNamed(relative: string, line: number | null) {
+    if (!root) return;
+    const path = `${root.replace(/[\\/]+$/, "")}\\${relative.replaceAll("/", "\\")}`;
+    const known = tabs.find((t) => samePath(t.path, path))?.path ?? path;
+    await openFile(known);
+    if (!line) return;
+    await tick();
+    if (activePath === known) editor?.reveal(line, 0, 0);
+  }
+
   async function setZoom(value: number) {
     zoom = Math.min(3, Math.max(0.5, value));
     await getCurrentWebview().setZoom(zoom);
@@ -1068,7 +1476,12 @@
   }
 
   const withActive = (run: (doc: Doc) => void) => () => active && run(active);
-  const withActiveTab = (run: (tab: Tab) => void) => () => activeTab && run(activeTab);
+  /** The text selected in the pane that has the focus. */
+  const selectedText = () => (focusedDoc() && focusedEditor()?.selection()) || "";
+  const withFocusedTab = (run: (tab: Tab) => void) => () => {
+    const tab = focusedTab();
+    if (tab) run(tab);
+  };
 
   const shortcuts: Record<string, () => unknown> = {
     "ctrl+s": () => {
@@ -1077,12 +1490,14 @@
     },
     "ctrl+\\": toggleSplit,
     "ctrl+o": pickFile,
+    // Without a folder there are no names to choose from.
+    "ctrl+p": () => (root ? (quickOpen = true) : pickFile()),
     "shift+alt+f": () => {
       const doc = focusedDoc();
       if (doc) void format(doc);
     },
-    "ctrl+w": withActiveTab(close),
-    "ctrl+f4": withActiveTab(close),
+    "ctrl+w": withFocusedTab(close),
+    "ctrl+f4": withFocusedTab(close),
     "ctrl+shift+t": reopen,
     "ctrl+pageup": () => tabs.length && activate(tabs[neighbour(-1)].path),
     "ctrl+pagedown": () => tabs.length && activate(tabs[neighbour(1)].path),
@@ -1097,12 +1512,13 @@
     "ctrl+shift+`": newTerminal,
     "ctrl+shift+e": () => showSidebar("files"),
     // The selection becomes the query, as in VS Code.
-    "ctrl+shift+f": () => showSidebar("search", active ? editor?.selection() : ""),
-    "ctrl+shift+h": () => showSidebar("search", active ? editor?.selection() : "", true),
+    "ctrl+shift+f": () => showSidebar("search", selectedText()),
+    "ctrl+shift+h": () => showSidebar("search", selectedText(), true),
     "ctrl+shift+g": () => showSidebar("git"),
     "ctrl+0": () => showSidebar(sidebar),
-    "ctrl+1": () => editor?.focus(),
-    "alt+z": () => active && focusedEditor()?.toggleWrap(),
+    "ctrl+1": focusLeft,
+    "ctrl+2": focusRight,
+    "alt+z": () => focusedDoc() && focusedEditor()?.toggleWrap(),
     "ctrl+=": () => setZoom(zoom + 0.1),
     "ctrl+shift+=": () => setZoom(zoom + 0.1),
     "ctrl+numpadadd": () => setZoom(zoom + 0.1),
@@ -1122,25 +1538,37 @@
       await closeAll();
       if (!tabs.length) setRoot(null);
     },
-    p: withActive((doc) => navigator.clipboard.writeText(doc.path)),
+    p: () => {
+      const doc = focusedDoc();
+      if (doc) void navigator.clipboard.writeText(doc.path);
+    },
   };
 
   // Runs in the capture phase, so it sees keys before the editor does.
   function keydown(event: KeyboardEvent) {
+    // A dialog has its own keys, and nothing behind it reacts.
+    if (dialogs.queue.length) return;
     const name = chord(event);
     if (!name) return;
+    // The box has its own keys, and nothing behind it reacts.
+    if (quickOpen) {
+      const others = ["ctrl+k", "ctrl+f", "ctrl+h", "ctrl+g", "f3", "shift+f3"];
+      if (name in shortcuts || others.includes(name)) event.preventDefault();
+      return;
+    }
     // Only for SVG: elsewhere Ctrl+Shift+V keeps its meaning (paste in the terminal).
-    if (!pending && name === "ctrl+shift+v" && active && isSvg(active.path) && !splitDoc) {
+    if (!pending && name === "ctrl+shift+v" && active && isSvg(active.path) && !splitOn) {
       event.preventDefault();
       event.stopPropagation();
       active.svgHidden = !active.svgHidden;
       return;
     }
     // Only for Markdown: elsewhere Ctrl+Shift+V keeps its meaning (paste in the terminal).
-    if (!pending && name === "ctrl+shift+v" && active && isMarkdown(active.path)) {
+    const front = focusedTab();
+    if (!pending && name === "ctrl+shift+v" && front && isDoc(front) && isMarkdown(front.path)) {
       event.preventDefault();
       event.stopPropagation();
-      active.preview = !active.preview;
+      front.preview = !front.preview;
       return;
     }
     let run: (() => unknown) | undefined;
@@ -1166,17 +1594,27 @@
     // The handlers of the menus run before this one and ask for their menu themselves.
     const noNativeMenu = (event: MouseEvent) => event.preventDefault();
     window.addEventListener("contextmenu", noNativeMenu);
+    // Before the menus of the views: on an error the right button copies it.
+    window.addEventListener("contextmenu", errorMenu, true);
+    const stopErrors = watchErrors();
     void loadSettings().then(() => {
       chatHidden = !prefs.chatAtStartup;
       // A development build must not replace itself.
       if (prefs.checkUpdates && !import.meta.env.DEV) void checkForUpdate(() => docs.some(dirty));
-      return restoreFolder().then(restoreTabs);
+      return restoreSession();
     });
     void loadProvider();
     const poll = setInterval(() => void reloadChanged(), 1500);
     const listeners = [
       listen<TelegramStatus>("telegram-status", ({ payload }) => (telegram = payload)),
       listen("telegram-changed", () => void syncFromDisk()),
+      // A command in the terminal, or another program, changed the open folder.
+      listen<string>("folder-changed", ({ payload }) => {
+        if (payload !== root) return;
+        version++;
+        void reloadChanged();
+      }),
+      listen("launch-paths", () => started && void openLaunched()),
     ];
     // Read after listening, so no change falls in between.
     void listeners[0].then(async () => (telegram = await telegramStatus()));
@@ -1190,6 +1628,8 @@
       }
     });
     const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
+      // With the drafts on disk there is nothing to ask: the text comes back.
+      if (draftsReady && (await storeDrafts(currentDrafts()))) return;
       if (
         docs.some(dirty) &&
         !(await ask("Ci sono file non salvati. Uscire comunque?", {
@@ -1204,7 +1644,9 @@
     });
     return () => {
       window.removeEventListener("contextmenu", noNativeMenu);
+      window.removeEventListener("contextmenu", errorMenu, true);
       clearInterval(poll);
+      stopErrors();
       for (const listener of [unlisten, unlistenDrop, ...listeners]) void listener.then((stop) => stop());
     };
   });
@@ -1216,12 +1658,22 @@
   onkeydowncapture={keydown}
   onkeyup={keyup}
   onfocus={() => (version++, void reloadChanged())}
-  onblur={() => ((pending = false), tabCancel())}
+  onblur={() => {
+    pending = false;
+    tabCancel();
+    // A click in a web page gives no other sign of the focus.
+    const frame = document.activeElement;
+    if (frame instanceof HTMLIFrameElement) splitFocused = !!frame.closest(".pane-right");
+  }}
   onpointermove={tabMove}
   onpointerup={tabUp}
   onpointercancel={tabCancel}
   onkeydown={(event) => event.key === "Escape" && tabCancel()}
 />
+
+{#if quickOpen && root}
+  <QuickOpen {root} recent={recentFiles} onpick={openNamed} onclose={() => (quickOpen = false)} />
+{/if}
 
 <main
   class:no-sidebar={sidebarHidden}
@@ -1234,11 +1686,16 @@
     {changes}
     telegram={telegram.state}
     onselect={selectView}
+    graph={activePath === GRAPH}
+    repository={branch !== null}
+    ongraph={openGraph}
     settings={activePath === SETTINGS}
     onsettings={openSettings}
     {available}
     terminals={terms.length}
     onterminal={prefs.terminal ? newTerminal : undefined}
+    browser={activePath === BROWSER || onRight(BROWSER)}
+    onbrowser={openBrowser}
   />
 
   <aside class="left" bind:this={leftPane}>
@@ -1296,6 +1753,7 @@
               active={activePath}
               onopen={openFile}
               onrenamed={renamed}
+              renameproblem={renameProblem}
               ondelete={remove}
               onchanged={() => version++}
               onerror={(message) => (error = message)}
@@ -1319,12 +1777,16 @@
                 {version}
                 oncount={(count) => (changes = count)}
                 onbranch={(name) => (branch = name)}
+                onremote={(page) => (remote = page)}
                 onchanged={() => void syncFromDisk()}
                 onindex={() => version++}
                 onbeforeswitch={confirmSwitch}
-                ongraph={openGraph}
                 ondiff={openDiff}
-                diffPath={activeTab && isDiff(activeTab) ? activeTab.rel : null}
+                isunsaved={(repo, path) => {
+                  const doc = repoDoc(repo, path);
+                  return !!doc && dirty(doc);
+                }}
+                diffPath={activeTab && isDiff(activeTab) && !activeTab.commit ? activeTab.rel : null}
                 diffStaged={activeTab && isDiff(activeTab) ? activeTab.staged : false}
               />
             </div>
@@ -1341,9 +1803,11 @@
           <div
             class="tab"
             class:on={tab.path === activePath}
+            class:beside={splitOn && tab.path === splitPath}
             class:dirty={dirty(tab)}
             class:exited={isTerm(tab) && tab.exited}
             class:term={isTerm(tab)}
+            class:web={isBrowser(tab)}
             class:dragging={tabDrag?.from === i}
             style:transform={tabShift(i)}
             onpointerdown={(event) => tabDown(event, i)}
@@ -1363,8 +1827,13 @@
                 <Icon name="settings" size={15} />
                 <span class="tab-name">Impostazioni</span>
               </button>
+            {:else if isBrowser(tab)}
+              <button class="tab-main" title={tab.url || "Browser"} onclick={() => activate(tab.path)}>
+                <Icon name="globe" size={15} />
+                <span class="tab-name">Browser</span>
+              </button>
             {:else if isDiff(tab)}
-              <button class="tab-main" title={tab.staged ? `${tab.rel} — modifiche in stage (HEAD e indice)` : `${tab.rel} — modifiche non in stage (indice e albero di lavoro)`} onclick={() => activate(tab.path)}>
+              <button class="tab-main" title={diffTitle(tab)} onclick={() => activate(tab.path)}>
                 <Icon name="git" size={15} />
                 <span class="tab-name">{tab.title}</span>
               </button>
@@ -1413,10 +1882,10 @@
         </button>
         <button
           class="icon-btn"
-          hidden={!docs.length}
-          class:on={!!splitPath}
-          aria-pressed={!!splitPath}
-          title={splitPath ? "Chiudi la divisione (Ctrl+\\)" : "Dividi l'editor a destra (Ctrl+\\)"}
+          hidden={!tabs.some(canSplit)}
+          class:on={splitOn}
+          aria-pressed={splitOn}
+          title={splitOn ? "Chiudi la divisione (Ctrl+\\)" : "Dividi a destra (Ctrl+\\)"}
           onclick={toggleSplit}
         >
           <Icon name="split" size={15} />
@@ -1443,7 +1912,7 @@
               <span class="crumb">{crumb}</span>
             {/if}
           {/each}
-          {#if isSvg(doc0.path) && !splitDoc}
+          {#if isSvg(doc0.path) && !splitOn}
             {@const doc = doc0}
             <div class="modes" role="group" aria-label="Anteprima SVG">
               <button
@@ -1475,7 +1944,7 @@
 {/snippet}
     {#if tabs.length}
       {#if active}
-        {#if !(editorDoc && splitDoc)}
+        {#if !splitOn}
           {@render crumbBar(active)}
         {/if}
       {/if}
@@ -1484,16 +1953,43 @@
       <div class="error banner">
         <Icon name="alert" size={14} />
         <span>{error}</span>
+        <CopyButton text={error} />
         <button class="icon-btn" title="Chiudi" onclick={() => (error = "")}><Icon name="close" size={13} /></button>
       </div>
     {/if}
-    <div class="body" bind:this={bodyEl}>
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="body"
+      class:split={splitOn}
+      class:tab-drag={tabDrag}
+      bind:this={bodyEl}
+      onfocusin={(event) => (splitFocused = !!(event.target as Element).closest(".pane-right"))}
+    >
       {#if tabDrag?.zone}
         <div class="drop-zone" style:left={tabDrag.zone === "left" ? "0" : "50%"}></div>
       {/if}
+      {#if splitOn && splitTab}
+        <div class="pane-head pane-right">
+          {#if isTerm(splitTab)}
+            <Icon name="terminal" size={14} />
+          {:else if isBrowser(splitTab)}
+            <Icon name="globe" size={14} />
+          {:else}
+            <FileIcon name={baseName(splitTab.path)} size={14} />
+          {/if}
+          <span class="name" title={isDoc(splitTab) ? splitTab.path : undefined}>
+            {isDoc(splitTab) ? baseName(splitTab.path) : splitTab.title}
+          </span>
+          {#if dirty(splitTab)}<span class="unsaved" title="Non salvato"></span>{/if}
+          <button class="icon-btn" title="Chiudi la divisione" onclick={closeSplit}>
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+      {/if}
+      <!-- A view changes side with its style only: moved in the page, a web page would load again. -->
       <!-- Terminals stay mounted while hidden, so the shell and its scrollback survive. -->
       {#each terms as term (term.path)}
-        <div class="term" hidden={term.path !== activePath}>
+        <div class="term" class:pane-right={onRight(term.path)} hidden={term.path !== activePath && !onRight(term.path)}>
           <Terminal bind:this={termViews[term.path]} cwd={term.cwd} onexit={() => (term.exited = true)} />
         </div>
       {/each}
@@ -1506,8 +2002,9 @@
             from={diff.from}
             code={diff.code}
             staged={diff.staged}
+            commit={diff.commit}
             {version}
-            live={liveText(diff.repo, diff.rel)}
+            live={diff.commit ? null : liveText(diff.repo, diff.rel)}
             onopen={openFile}
             onstaged={() => version++}
             onreverted={() => {
@@ -1524,27 +2021,10 @@
       {/each}
       {#if editorDoc}
         <div class="file panes" hidden={!active}>
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <div class="pane" class:first={splitDoc} onfocusin={() => (splitFocused = false)}>
-            {#if splitDoc && active}{@render crumbBar(active)}{/if}
+          <div class="pane" class:first={splitOn}>
+            {#if splitOn && active}{@render crumbBar(active)}{/if}
             <Editor bind:this={editor} doc={editorDoc} open={docs.map((d) => d.path)} />
           </div>
-          {#if splitDoc}
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="pane second" onfocusin={() => (splitFocused = true)}>
-              <div class="pane-head">
-                <FileIcon name={baseName(splitDoc.path)} size={14} />
-                <span class="name" title={splitDoc.path}>{baseName(splitDoc.path)}</span>
-                {#if dirty(splitDoc)}<span class="unsaved" title="Non salvato"></span>{/if}
-                <button class="icon-btn" title="Chiudi la divisione" onclick={closeSplit}>
-                  <Icon name="close" size={13} />
-                </button>
-              </div>
-              <div class="pane-body">
-                <Editor bind:this={splitEditor} doc={splitDoc} open={docs.map((d) => d.path)} />
-              </div>
-            </div>
-          {/if}
           {#if svgDoc}
             <div class="pane preview">
               <SvgPreview
@@ -1556,26 +2036,51 @@
           {/if}
         </div>
       {/if}
+      {#if splitDoc}
+        <div class="file pane-right" hidden={!splitOn}>
+          <Editor bind:this={splitEditor} doc={splitDoc} open={docs.map((d) => d.path)} />
+        </div>
+      {/if}
       <!-- Mounted while its tab is open, so a form being filled in is not lost. -->
       {#if settingsOpen}
         <div class="file" hidden={activePath !== SETTINGS}>
           <SettingsView onopen={openFile} {telegram} />
         </div>
       {/if}
-      {#if activePath === GRAPH}
-        {#if root}
-          {#key root}
-            <GitGraph
-              {root}
-              {version}
-              onbeforeswitch={confirmSwitch}
-              onchanged={() => void syncFromDisk()}
-            />
-          {/key}
-        {:else}
-          <p class="no-graph muted">Apri una cartella per vedere il grafo dei commit.</p>
-        {/if}
-      {:else if !activeTab}
+      <!-- Mounted while its tab is open, so the page is not loaded again. -->
+      {#if browserTab}
+        <div class="file" class:pane-right={onRight(BROWSER)} hidden={activePath !== BROWSER && !onRight(BROWSER)}>
+          <BrowserView
+            url={browserTab.url}
+            loads={browserTab.loads}
+            {livePort}
+            onbrowse={browse}
+            onproject={root ? () => showProject() : undefined}
+            onexternal={(url) => openPage(url).catch((e) => (error = String(e)))}
+          />
+        </div>
+      {/if}
+      <!-- Mounted while its tab is open: the open commit and the scroll position stay. -->
+      {#if graphOpen}
+        <div class="file" hidden={activePath !== GRAPH}>
+          {#if root}
+            {#key root}
+              <GitGraph
+                {root}
+                {version}
+                visible={activePath === GRAPH}
+                onbeforeswitch={confirmSwitch}
+                onchanged={() => void syncFromDisk()}
+                onconflict={() => void showSidebar("git")}
+                ondiff={openCommitDiff}
+              />
+            {/key}
+          {:else}
+            <p class="no-graph muted">Apri una cartella per vedere il grafo dei commit.</p>
+          {/if}
+        </div>
+      {/if}
+      {#if !activeTab}
         <div class="welcome">
           <div class="intro">
             <h1>Text Editor</h1>
@@ -1606,6 +2111,9 @@
                 <button class="btn primary" disabled={cloning || !cloneUrl.trim()}>
                   {cloning ? "Clonazione in corso…" : "Scegli la cartella e clona"}
                 </button>
+                {#if cloning}
+                  <button type="button" class="btn ghost" onclick={() => void gitCancel(cloneParent)}>Ferma</button>
+                {/if}
               </form>
             {/if}
             <h2>Scorciatoie</h2>
@@ -1648,7 +2156,7 @@
       label="Larghezza dell'assistente"
     />
     {#if prefs.ai}
-      <ChatPanel file={active} {docs} {root} onedit={applyAiEdit} onsettings={openProviders} onattention={() => (chatHidden = false)} />
+      <ChatPanel file={shownDoc} {docs} {root} onedit={applyAiEdit} onsettings={openProviders} onattention={() => (chatHidden = false)} />
     {/if}
   </aside>
 
@@ -1667,6 +2175,15 @@
           {branch}
           {#if changes}<span class="changes">{changes}</span>{/if}
         </button>
+        {#if remote && root}
+          <button
+            class="item remote"
+            title="Apri {remote.url} nel browser"
+            onclick={() => gitOpenWeb(root!).catch((e) => (error = String(e)))}
+          >
+            {remote.label}
+          </button>
+        {/if}
       {:else if root}
         <span class="item muted"><Icon name="folder" size={13} /> {baseName(root)}</span>
       {/if}
@@ -1914,19 +2431,39 @@
     height: 2px;
     background: var(--accent);
   }
-  /* Terminal tabs are green, so they stand out from the files. */
+  /* The tab in the right pane. */
+  .tab.beside:not(.on) {
+    color: var(--text-2);
+  }
+  .tab.beside:not(.on)::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 2px;
+    background: var(--tint, var(--accent));
+    opacity: 0.45;
+  }
+  /* Terminal tabs are green and the browser is light blue, so they stand out from the files. */
   .tab.term {
-    background: color-mix(in srgb, var(--green) 7%, var(--bg-1));
+    --tint: var(--green);
   }
-  .tab.term:hover,
-  .tab.term.on {
-    background: color-mix(in srgb, var(--green) 15%, var(--bg-1));
+  .tab.web {
+    --tint: var(--cyan);
   }
-  .tab.term.on::before {
-    background: var(--green);
+  .tab:is(.term, .web) {
+    background: color-mix(in srgb, var(--tint) 7%, var(--bg-1));
   }
-  .tab.term .tab-main :global(.icon) {
-    color: var(--green);
+  .tab:is(.term, .web):hover,
+  .tab:is(.term, .web).on {
+    background: color-mix(in srgb, var(--tint) 15%, var(--bg-1));
+  }
+  .tab:is(.term, .web).on::before {
+    background: var(--tint);
+  }
+  .tab:is(.term, .web) .tab-main :global(.icon) {
+    color: var(--tint);
   }
   .tab-main {
     display: flex;
@@ -2049,11 +2586,31 @@
     flex: 1;
     min-height: 0;
   }
+  /* A frame would take the pointer away from a tab being dragged. */
+  .body.tab-drag :global(iframe) {
+    pointer-events: none;
+  }
   .term,
   .file {
     height: 100%;
   }
-  /* The editor, alone or split in two panes side by side. */
+  /* Two panes side by side; the right one has a heading. */
+  .body.split {
+    display: grid;
+    grid-template: 26px minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .body.split > :not(.drop-zone) {
+    grid-area: 1 / 1 / 3 / 2;
+    min-width: 0;
+  }
+  .body.split > .pane-right:not(.drop-zone) {
+    grid-area: 2 / 2 / 3 / 3;
+    border-left: 1px solid var(--line-2);
+  }
+  .body.split > .pane-head.pane-right:not(.drop-zone) {
+    grid-area: 1 / 2 / 2 / 3;
+  }
+  /* The editor, with the picture of an SVG beside it. */
   .panes:not([hidden]) {
     display: flex;
   }
@@ -2069,11 +2626,6 @@
   .pane.first > :global(:last-child) {
     flex: 1;
     min-height: 0;
-  }
-  .pane.second {
-    display: flex;
-    flex-direction: column;
-    border-left: 1px solid var(--line-2);
   }
   .pane-head {
     display: flex;
@@ -2098,10 +2650,6 @@
     height: 8px;
     border-radius: 50%;
     background: var(--text-2);
-  }
-  .pane-body {
-    flex: 1;
-    min-height: 0;
   }
   /* Reordering tabs: a bar shows where the tab lands. */
   .tab.dragging {
@@ -2280,6 +2828,14 @@
   }
   button.item.on {
     color: var(--text-2);
+  }
+  /* A long owner/repo gives way to the buttons on the right. */
+  .remote {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 20px;
   }
   .changes {
     padding: 0 5px;

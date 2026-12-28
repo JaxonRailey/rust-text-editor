@@ -71,13 +71,21 @@ struct Bot {
 #[derive(Debug)]
 struct ApiError(u64, String);
 
+/// The address of a server on this PC, made again from its port: in a text such as
+/// "http://127.0.0.1:x@example.com" the server is another one.
+fn local_server(address: &str) -> Option<String> {
+    let url = reqwest::Url::parse(address).ok()?;
+    let local = url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
+    url.port().filter(|_| local).map(|port| format!("http://127.0.0.1:{port}"))
+}
+
 impl Bot {
     fn new(token: &str) -> Result<Self, String> {
         // Tests point the app to a local fake server. Only the loopback address
         // is accepted, so the variable cannot send the token elsewhere.
         let base = std::env::var("TEXT_EDITOR_TELEGRAM_URL")
             .ok()
-            .filter(|u| u.starts_with("http://127.0.0.1:"))
+            .and_then(|u| local_server(&u))
             .unwrap_or_else(|| "https://api.telegram.org".into());
         Self::at(&base, token)
     }
@@ -384,8 +392,8 @@ fn blocked(features: Features, command: &str) -> Option<&'static str> {
         "/git" | "/diff" | "/commit" | "/pull" | "/push" if !features.git => {
             Some("Il supporto Git è disattivato nelle impostazioni dell'IDE.")
         }
-        "/run" if !features.terminal => {
-            Some("Il supporto al terminale è disattivato nelle impostazioni dell'IDE.")
+        "/run" if !features.telegram_run => {
+            Some("Il comando /run è spento. Si accende sul PC: Impostazioni, Funzionalità, Comandi da Telegram.")
         }
         _ => None,
     }
@@ -403,13 +411,14 @@ async fn handle(app: &AppHandle, bot: &Bot, chat: i64, text: &str) -> String {
             "Nuova conversazione.".into()
         }
         _ => {
-            if let Some(reason) = blocked(config::features(app), &command) {
+            let features = config::features(app);
+            if let Some(reason) = blocked(features, &command) {
                 return reason.into();
             }
             let folder = root(app);
             let rest = rest.to_string();
             let result = tauri::async_runtime::spawn_blocking(move || {
-                remote::execute(folder.as_deref(), &command, &rest)
+                remote::execute(folder.as_deref(), &command, &rest, features.telegram_run)
             })
             .await
             .map_err(|e| e.to_string())
@@ -681,12 +690,27 @@ mod tests {
 
     #[test]
     fn blocks_commands_of_disabled_features() {
-        let off = Features { git: false, telegram: true, ai: true, terminal: false };
+        let off = Features { git: false, telegram: true, ai: true, terminal: true, telegram_run: false };
         assert!(blocked(off, "/push").is_some());
         assert!(blocked(off, "/run").is_some());
         assert!(blocked(off, "/cat").is_none());
-        let on = Features { git: true, terminal: true, ..off };
+        let on = Features { git: true, telegram_run: true, ..off };
         assert!(blocked(on, "/push").is_none() && blocked(on, "/run").is_none());
+    }
+
+    #[test]
+    fn sends_the_token_only_to_this_pc() {
+        assert_eq!(local_server("http://127.0.0.1:8081/").as_deref(), Some("http://127.0.0.1:8081"));
+        for bad in [
+            "http://127.0.0.1:x@example.com",
+            "http://127.0.0.1:80@example.com:81",
+            "http://127.0.0.1.example.com:80",
+            "https://example.com:81",
+            "http://127.0.0.1",
+            "",
+        ] {
+            assert_eq!(local_server(bad), None, "{bad}");
+        }
     }
 
     /// A server on this PC that answers one request and returns what it received.

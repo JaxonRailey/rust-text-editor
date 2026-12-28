@@ -64,6 +64,8 @@ enum Item {
         name: String,
         arguments: String,
     },
+    /// Why the model has stopped.
+    Finish(String),
     Error(String),
     Done,
 }
@@ -110,6 +112,11 @@ impl SseParser {
                     name: text(&call["function"]["name"]),
                     arguments: text(&call["function"]["arguments"]),
                 });
+            }
+            if let Some(reason) = value["choices"][0]["finish_reason"].as_str()
+                && !reason.is_empty()
+            {
+                items.push(Item::Finish(reason.to_string()));
             }
         }
         items
@@ -190,6 +197,22 @@ impl From<String> for Failure {
     }
 }
 
+/// Why an answer is not whole, if it is not. `reason` is what the provider said at the end;
+/// `ended` tells whether it closed the stream with its mark. Every provider gives one of the two.
+fn cut(reason: Option<&str>, ended: bool) -> Option<&'static str> {
+    match reason.map(str::to_ascii_lowercase).as_deref() {
+        Some("length" | "max_tokens" | "model_length") => Some(
+            "Risposta incompleta: il modello si è fermato al limite di lunghezza. Riprova con una richiesta più piccola.",
+        ),
+        Some("content_filter") => Some("Risposta incompleta: un filtro del provider l'ha interrotta."),
+        Some("error") => Some("Risposta incompleta: il provider ha avuto un errore. Riprova."),
+        None if !ended => {
+            Some("Risposta incompleta: il provider ha chiuso la connessione prima della fine. Riprova.")
+        }
+        _ => None,
+    }
+}
+
 /// One request: the text goes to `on_delta` as it arrives, the tool calls come back.
 async fn request(
     config: &Endpoint,
@@ -221,8 +244,13 @@ async fn request(
     let mut bytes = response.bytes_stream();
     let mut calls = Vec::new();
     let mut received = false;
-    while let Some(chunk) = bytes.next().await {
-        for item in parser.push(&chunk.map_err(|e| e.to_string())?) {
+    let mut reason = None;
+    let mut ended = false;
+    while !ended {
+        let chunk = bytes.next().await.transpose().map_err(|e| e.to_string())?;
+        let last = chunk.is_none();
+        // At the end, a line break closes a last line left without one.
+        for item in parser.push(chunk.as_deref().unwrap_or(b"\n")) {
             match item {
                 Item::Delta(text) => {
                     received = true;
@@ -234,17 +262,23 @@ async fn request(
                     name,
                     arguments,
                 } => gather(&mut calls, index, id, name, arguments),
+                Item::Finish(why) => reason = Some(why),
                 Item::Error(msg) => return Err(msg.into()),
-                Item::Done => return Ok(calls),
+                Item::Done => ended = true,
             }
         }
+        if last {
+            break;
+        }
     }
-    if received || !calls.is_empty() {
-        Ok(calls)
-    } else {
-        Err("Risposta vuota: controlla base URL e modello."
+    if !received && calls.is_empty() && reason.is_none() && !ended {
+        return Err("Risposta vuota: controlla base URL e modello."
             .to_string()
-            .into())
+            .into());
+    }
+    match cut(reason.as_deref(), ended) {
+        Some(why) => Err(why.to_string().into()),
+        None => Ok(calls),
     }
 }
 
@@ -731,7 +765,49 @@ mod tests {
     }
 
     fn event_data(delta: Value) -> String {
-        format!("data: {}\n\n", json!({"choices": [{"delta": delta}]}))
+        format!("data: {}\n\n", json!({"choices": [{"delta": delta, "finish_reason": "stop"}]}))
+    }
+
+    #[test]
+    fn a_cut_answer_is_an_error() {
+        let ask = |reply: String| {
+            let (config, server) = provider(vec![(200, reply)]);
+            let mut text = String::new();
+            let result = tauri::async_runtime::block_on(stream(config, Vec::new(), |d| text.push_str(&d)));
+            server.join().unwrap();
+            (text, result)
+        };
+        let piece = |reason: Value| {
+            let choice = json!({"delta": {"content": "ciao"}, "finish_reason": reason});
+            format!("data: {}\n\n", json!({"choices": [choice]}))
+        };
+        let done = "data: [DONE]\n\n";
+        for (reason, said) in [("length", "limite di lunghezza"), ("content_filter", "filtro"), ("error", "errore")] {
+            let (text, result) = ask(piece(json!(reason)) + done);
+            // What has arrived stays.
+            assert_eq!(text, "ciao");
+            assert!(result.unwrap_err().contains(said), "{reason}");
+        }
+        assert!(ask(piece(Value::Null)).1.unwrap_err().contains("chiuso la connessione"));
+        // One sign of the end is enough, also without the last line break.
+        assert_eq!(ask(piece(Value::Null) + done), ("ciao".into(), Ok(())));
+        assert_eq!(ask(piece(json!("stop"))), ("ciao".into(), Ok(())));
+        assert_eq!(ask(piece(Value::Null) + "data: [DONE]"), ("ciao".into(), Ok(())));
+        assert!(ask(String::new()).1.unwrap_err().contains("Risposta vuota"));
+    }
+
+    #[test]
+    fn a_cut_call_is_not_run() {
+        let call = json!({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "s__t", "arguments": "{}"}}]});
+        let body = json!({"choices": [{"delta": call, "finish_reason": "length"}]});
+        let (config, server) = provider(vec![(200, format!("data: {body}\n\n"))]);
+        let extra = Extra {
+            definitions: vec![json!({"type": "function", "function": {"name": "s__t"}})],
+            run: Some(Box::new(|_, _| panic!("eseguito"))),
+        };
+        let result = tauri::async_runtime::block_on(answer(config, Vec::new(), &[], &extra, |_| {}, |_| {}));
+        assert!(result.unwrap_err().contains("limite di lunghezza"));
+        server.join().unwrap();
     }
 
     #[test]

@@ -11,11 +11,13 @@ export const prefs = $state({
   fontSize: 14,
   wordWrap: false,
   showWhitespace: true,
+  autoSave: false,
   terminalFontSize: 13,
   git: true,
   telegram: true,
   ai: true,
   terminal: true,
+  telegramRun: false,
   chatAtStartup: true,
   restoreFolder: true,
   checkUpdates: true,
@@ -41,7 +43,7 @@ export function splitRef(ref: string) {
 
 /** Every model of every provider, in the order of the providers. */
 export function modelOptions(config: Config | null) {
-  return (config?.providers ?? []).flatMap((p) =>
+  return (config?.providers ?? []).filter((p) => !p.disabled).flatMap((p) =>
     (p.models.length ? p.models : (catalog.lists[p.id] ?? [])).map((m) => modelRef(p.id, m)),
   );
 }
@@ -56,7 +58,7 @@ export function providerName(config: Config | null, ref: string) {
 export async function loadModels() {
   const config = provider.config;
   if (!config || catalog.loading) return;
-  const missing = config.providers.filter((p) => !p.models.length && !catalog.lists[p.id]);
+  const missing = config.providers.filter((p) => !p.disabled && !p.models.length && !catalog.lists[p.id]);
   if (!missing.length) return;
   catalog.loading = true;
   catalog.error = "";
@@ -79,11 +81,13 @@ const keys = {
   fontSize: "editor.fontSize",
   wordWrap: "editor.wordWrap",
   showWhitespace: "editor.showWhitespace",
+  autoSave: "editor.autoSave",
   terminalFontSize: "terminal.fontSize",
   git: "features.git",
   telegram: "features.telegram",
   ai: "features.ai",
   terminal: "features.terminal",
+  telegramRun: "features.telegramRun",
   chatAtStartup: "assistant.openAtStartup",
   restoreFolder: "workspace.restoreFolder",
   checkUpdates: "updates.checkAtStartup",
@@ -122,7 +126,14 @@ async function syncTelegram() {
   await telegramSync(false).catch((e) => (provider.error = String(e)));
 }
 
-export async function savePrefs() {
+// One write at a time: two together could leave the older preferences in the file.
+let writing = Promise.resolve();
+
+export function savePrefs() {
+  return (writing = writing.then(writePrefs));
+}
+
+async function writePrefs() {
   // A file with a mistake is left as it is, for the user to correct.
   if (settingsFile.error || !settingsFile.path) return;
   for (const name of Object.keys(keys) as (keyof typeof keys)[]) raw[keys[name]] = prefs[name];

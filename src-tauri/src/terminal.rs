@@ -110,6 +110,7 @@ pub fn term_spawn(
     })
 }
 
+/// Stays on the main thread: there the keys arrive in the order they were typed.
 #[tauri::command]
 pub fn term_write(state: tauri::State<'_, TerminalState>, id: u32, data: String) -> Result<(), String> {
     write(&state, id, &data)

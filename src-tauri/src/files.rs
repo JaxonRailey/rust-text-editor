@@ -1,7 +1,10 @@
+//! File commands. They are `command(async)`: a plain command runs on the main thread, and a
+//! slow or network disk would freeze the window.
+use crate::encoding;
 use serde::Serialize;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const MAX_FILE_SIZE: u64 = 5 * 1024 * 1024;
@@ -18,6 +21,8 @@ pub struct FileContent {
     pub(crate) content: String,
     /// Modification time in milliseconds, used to detect external changes.
     pub(crate) mtime: u64,
+    /// See `encoding.rs`: the file is saved the same way.
+    pub(crate) encoding: &'static str,
 }
 
 fn mtime(path: &Path) -> Result<u64, String> {
@@ -31,7 +36,7 @@ fn mtime(path: &Path) -> Result<u64, String> {
 }
 
 /// Lists one directory level. Folders come first.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_dir(path: String) -> Result<Vec<Entry>, String> {
     let mut entries: Vec<Entry> = fs::read_dir(&path)
         .map_err(|e| e.to_string())?
@@ -47,28 +52,90 @@ pub fn list_dir(path: String) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_file(path: String) -> Result<FileContent, String> {
-    let path = Path::new(&path);
+    read_text(Path::new(&path), |path| fs::read(path))
+}
+
+fn read_text(
+    path: &Path,
+    read: impl FnOnce(&Path) -> std::io::Result<Vec<u8>>,
+) -> Result<FileContent, String> {
     let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > MAX_FILE_SIZE {
         return Err("File troppo grande (limite 5 MB).".into());
     }
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    if bytes.contains(&0) {
-        return Err("File binario: non si può aprire.".into());
-    }
-    let content = String::from_utf8(bytes).map_err(|_| "Il file non è in UTF-8.".to_string())?;
+    // Before the text: if another program writes in between, the date is the old one and the
+    // change is noticed. Read after, the new date would hide it, and a save would undo it.
+    let mtime = mtime(path)?;
+    let bytes = read(path).map_err(|e| e.to_string())?;
+    let (content, encoding) = encoding::decode(&bytes)?;
     Ok(FileContent {
         content,
-        mtime: mtime(path)?,
+        encoding,
+        mtime,
     })
+}
+
+/// A file that says how to indent and format, found in the folder of a file or above it.
+#[derive(Serialize)]
+pub struct StyleFile {
+    dir: String,
+    name: String,
+    text: String,
+}
+
+/// In each folder, the order Prettier looks for them.
+const STYLE_FILES: [&str; 8] = [
+    ".editorconfig",
+    "package.json",
+    ".prettierrc",
+    ".prettierrc.json",
+    ".prettierrc.yaml",
+    ".prettierrc.yml",
+    ".prettierrc.json5",
+    ".prettierrc.toml",
+];
+const STYLE_SCRIPTS: [&str; 2] = [".prettierrc", "prettier.config"];
+const SCRIPT_TYPES: [&str; 6] = ["js", "mjs", "cjs", "ts", "mts", "cts"];
+const MAX_STYLE_SIZE: u64 = 256 * 1024;
+
+/// The style files that count for `path`, the nearest first. Those that are programs come
+/// without their text: the editor never runs them.
+#[tauri::command(async)]
+pub fn style_files(path: String) -> Vec<StyleFile> {
+    let mut found = Vec::new();
+    for dir in Path::new(&path).ancestors().skip(1).filter(|d| d.is_absolute()) {
+        let mut add = |name: String, text: String| {
+            found.push(StyleFile { dir: dir.to_string_lossy().into_owned(), name, text });
+        };
+        for name in STYLE_FILES {
+            let file = dir.join(name);
+            if !fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= MAX_STYLE_SIZE) {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            // Most `package.json` say nothing about the style.
+            if name != "package.json" || text.contains("\"prettier\"") {
+                add(name.to_string(), text);
+            }
+        }
+        for script in STYLE_SCRIPTS {
+            for kind in SCRIPT_TYPES {
+                let name = format!("{script}.{kind}");
+                if dir.join(&name).is_file() {
+                    add(name, String::new());
+                }
+            }
+        }
+    }
+    found
 }
 
 const MAX_IMAGE_SIZE: u64 = 30 * 1024 * 1024;
 
 /// The bytes of an image file, for the preview. Sent raw, not as a list of numbers.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_image(path: String) -> Result<tauri::ipc::Response, String> {
     let path = Path::new(&path);
     let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
@@ -81,18 +148,20 @@ pub fn read_image(path: String) -> Result<tauri::ipc::Response, String> {
 }
 
 /// Modification times, to notice files changed by other programs. None when missing.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn file_mtimes(paths: Vec<String>) -> Vec<Option<u64>> {
     paths.iter().map(|p| mtime(Path::new(p)).ok()).collect()
 }
 
 /// Writes the file and returns the new modification time.
-/// Fails with "CHANGED" if the file changed on disk after `expected_mtime`.
-#[tauri::command]
+/// Fails with "CHANGED" if the file changed on disk after `expected_mtime`, and with
+/// "UNENCODABLE", writing nothing, if the encoding cannot hold the text.
+#[tauri::command(async)]
 pub fn write_file(
     path: String,
     content: String,
     expected_mtime: Option<u64>,
+    encoding: Option<String>,
 ) -> Result<u64, String> {
     let path = Path::new(&path);
     if let Some(expected) = expected_mtime
@@ -101,7 +170,8 @@ pub fn write_file(
     {
         return Err("CHANGED".into());
     }
-    fs::write(path, content).map_err(|e| e.to_string())?;
+    let bytes = encoding::encode(&content, encoding.as_deref().unwrap_or(encoding::UTF8))?;
+    crate::disk::write(path, &bytes).map_err(|e| e.to_string())?;
     mtime(path)
 }
 
@@ -150,7 +220,7 @@ fn require_file(path: &Path) -> Result<(), String> {
 }
 
 /// Creates an empty file in `dir` and returns its path. Never overwrites.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_file(dir: String, name: String) -> Result<String, String> {
     check_name(&name)?;
     let path = Path::new(&dir).join(&name);
@@ -162,7 +232,7 @@ pub fn create_file(dir: String, name: String) -> Result<String, String> {
 }
 
 /// Creates a folder in `dir` and returns its path.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_dir(dir: String, name: String) -> Result<String, String> {
     check_name(&name)?;
     let path = Path::new(&dir).join(&name);
@@ -174,7 +244,7 @@ pub fn create_dir(dir: String, name: String) -> Result<String, String> {
 }
 
 /// Moves a file or folder into `dir` and returns the new path. Never overwrites.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn move_path(path: String, dir: String) -> Result<String, String> {
     let from = Path::new(&path);
     require_exists(from)?;
@@ -201,7 +271,7 @@ pub fn move_path(path: String, dir: String) -> Result<String, String> {
 }
 
 /// Renames a file or folder and returns the new path. Never overwrites.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_path(path: String, name: String) -> Result<String, String> {
     check_name(&name)?;
     let from = Path::new(&path);
@@ -220,7 +290,7 @@ pub fn rename_path(path: String, name: String) -> Result<String, String> {
 }
 
 /// Copies a file next to itself as "name copia.ext" and returns the new path.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn duplicate_file(path: String) -> Result<String, String> {
     let from = Path::new(&path);
     require_file(from)?;
@@ -245,7 +315,7 @@ pub fn duplicate_file(path: String) -> Result<String, String> {
 }
 
 /// Opens Windows Explorer with the file or folder selected.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reveal_path(path: String) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
@@ -265,22 +335,38 @@ pub fn reveal_path(path: String) -> Result<(), String> {
 }
 
 /// Moves a file or folder to the Recycle Bin. Windows asks first if it can only delete it for good.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_path(path: String) -> Result<(), String> {
+    recycle(&[PathBuf::from(path)])
+}
+
+/// Moves files and folders to the Recycle Bin, all in one operation.
+pub(crate) fn recycle(paths: &[PathBuf]) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING,
         SHFILEOPSTRUCTW, SHFileOperationW,
     };
 
-    let path = Path::new(&path);
-    require_exists(path)?;
-    // A relative path would be deleted for good instead of recycled.
-    if !path.is_absolute() {
-        return Err("Percorso non valido.".into());
+    if paths.is_empty() {
+        return Ok(());
+    }
+    for path in paths {
+        require_exists(path)?;
+        // A relative path would be deleted for good instead of recycled.
+        if !path.is_absolute() {
+            return Err("Percorso non valido.".into());
+        }
     }
     // The API takes a list of paths: each ends with a null, and one more ends the list.
-    let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    // Git writes paths with "/", which the API does not take.
+    let slash = u16::from(b'/');
+    let from: Vec<u16> = paths
+        .iter()
+        .flat_map(|p| p.as_os_str().encode_wide().chain([0]))
+        .map(|c| if c == slash { u16::from(b'\\') } else { c })
+        .chain([0])
+        .collect();
     // SAFETY: a zeroed SHFILEOPSTRUCTW is valid, and `from` outlives the call.
     let (code, aborted) = unsafe {
         let mut operation: SHFILEOPSTRUCTW = std::mem::zeroed();
@@ -291,7 +377,7 @@ pub fn delete_path(path: String) -> Result<(), String> {
         let code = SHFileOperationW(&mut operation);
         (code, operation.fAnyOperationsAborted != 0)
     };
-    if code != 0 || aborted || path.exists() {
+    if code != 0 || aborted || paths.iter().any(|p| p.exists()) {
         return Err("Eliminazione non riuscita.".into());
     }
     Ok(())
@@ -309,11 +395,32 @@ mod tests {
     #[test]
     fn write_read_and_detect_external_change() {
         let path = temp("file.txt");
-        let first = write_file(path.clone(), "uno\r\ndue\r\n".into(), None).unwrap();
+        let first = write_file(path.clone(), "uno\r\ndue\r\n".into(), None, None).unwrap();
         assert_eq!(read_file(path.clone()).unwrap().content, "uno\r\ndue\r\n");
-        let err = write_file(path.clone(), "tre".into(), Some(first + 1)).unwrap_err();
+        let err = write_file(path.clone(), "tre".into(), Some(first + 1), None).unwrap_err();
         assert_eq!(err, "CHANGED");
-        assert!(write_file(path.clone(), "tre".into(), Some(first)).is_ok());
+        assert!(write_file(path.clone(), "tre".into(), Some(first), None).is_ok());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_change_made_while_reading_is_noticed() {
+        let path = temp("race.txt");
+        fs::write(&path, "vecchio").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        // Another program writes right after the text has been read.
+        let file = read_text(Path::new(&path), |path| {
+            let bytes = fs::read(path);
+            fs::write(path, "di un altro programma")?;
+            bytes
+        })
+        .unwrap();
+        assert_eq!(file.content, "vecchio");
+        assert_ne!(file_mtimes(vec![path.clone()]), [Some(file.mtime)]);
+        let saved = write_file(path.clone(), "mio".into(), Some(file.mtime), None);
+        assert_eq!(saved.unwrap_err(), "CHANGED");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "di un altro programma");
         fs::remove_file(path).unwrap();
     }
 
@@ -405,6 +512,46 @@ mod tests {
         assert!(delete_path(path).is_err());
         delete_path(dir.clone()).unwrap();
         assert!(!Path::new(&dir).exists());
+    }
+
+    #[test]
+    #[ignore = "leaves two files in the Recycle Bin"]
+    fn recycles_several_files_with_git_paths() {
+        let dir = folder("recycle");
+        // Git writes the root and the names with "/".
+        let paths: Vec<PathBuf> = ["uno.txt", "sotto/due è.txt"]
+            .iter()
+            .map(|name| Path::new(&dir.replace('\\', "/")).join(name))
+            .collect();
+        fs::create_dir_all(Path::new(&dir).join("sotto")).unwrap();
+        for path in &paths {
+            fs::write(path, "x").unwrap();
+        }
+        recycle(&paths).unwrap();
+        assert!(paths.iter().all(|p| !p.exists()));
+        assert!(Path::new(&dir).join("sotto").is_dir());
+        assert!(recycle(&[PathBuf::from("relativo.txt")]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_the_style_files_from_the_nearest() {
+        let dir = PathBuf::from(folder("style"));
+        let sub = dir.join("src");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(dir.join(".editorconfig"), "root = true").unwrap();
+        fs::write(dir.join("package.json"), "{}").unwrap();
+        fs::write(sub.join(".prettierrc"), "{}").unwrap();
+        fs::write(sub.join("prettier.config.js"), "danger()").unwrap();
+        let found = style_files(sub.join("new.ts").to_string_lossy().into_owned());
+        // The folders above the test are those of this computer.
+        let mine: Vec<_> =
+            found.iter().filter(|f| Path::new(&f.dir).starts_with(&dir)).collect();
+        let names: Vec<&str> = mine.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, [".prettierrc", "prettier.config.js", ".editorconfig"]);
+        assert_eq!(mine[1].text, "");
+        assert_eq!(mine[2].text, "root = true");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

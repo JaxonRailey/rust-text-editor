@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyButton from "./CopyButton.svelte";
   import { listen } from "@tauri-apps/api/event";
   import { open } from "@tauri-apps/plugin-dialog";
   import { ask } from "./dialogs.svelte";
@@ -13,6 +14,7 @@
     type TelegramStatus,
   } from "./api";
   import Icon from "./Icon.svelte";
+  import { prefs } from "./settings.svelte";
 
   let {
     status,
@@ -114,7 +116,7 @@
   <div class="top">
     <span
       class="state"
-      title="Connesso. La chat abbinata può modificare i file ed eseguire comandi su questo PC."
+      title="Connesso. La chat abbinata può modificare i file{prefs.telegramRun ? ' ed eseguire comandi' : ''} su questo PC."
     >
       <span class="dot"></span>
       <span class="name">@{status.bot}</span>
@@ -163,7 +165,7 @@
         </span>
         <span>I file ricevuti vanno nella cartella <code>telegram</code> del progetto.</span>
         <span class="warning">
-          La chat abbinata può modificare i file ed eseguire comandi su questo PC. Proteggi il tuo
+          La chat abbinata può modificare i file{prefs.telegramRun ? " ed eseguire comandi" : ""} su questo PC. Proteggi il tuo
           account Telegram.
         </span>
       </div>
@@ -171,7 +173,7 @@
   </div>
 
   {#if error}
-    <div class="error banner" role="alert"><Icon name="alert" size={14} /> <span>{error}</span></div>
+    <div class="error banner" role="alert"><Icon name="alert" size={14} /> <span>{error}</span><CopyButton text={error} /></div>
   {/if}
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->

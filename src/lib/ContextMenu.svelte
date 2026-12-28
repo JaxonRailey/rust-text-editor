@@ -78,7 +78,7 @@
     onkeydown={keydown}
     oncontextmenu={(event) => event.preventDefault()}
   >
-    {#each menu.items as item (item.label)}
+    {#each menu.items as item, i (i)}
       <button role="menuitem" disabled={item.disabled} onclick={() => choose(item)}>
         <span>{item.label}</span>
         {#if item.keys}<span class="keys">{item.keys}</span>{/if}
@@ -90,7 +90,7 @@
 <style>
   .menu {
     position: fixed;
-    z-index: 20;
+    z-index: 110;
     min-width: 170px;
     max-height: calc(100vh - 8px);
     overflow-y: auto;

@@ -30,7 +30,7 @@ Git
 /push
 
 Terminale
-/run comando (PowerShell nella cartella del progetto, massimo 60 secondi)
+/run comando (PowerShell nella cartella del progetto, massimo 60 secondi; va acceso nelle impostazioni dell'IDE)
 
 Condivisione
 Un messaggio senza \"/\" compare nel pannello Telegram dell'IDE.
@@ -50,6 +50,7 @@ const DELETE_WAIT: Duration = Duration::from_secs(20);
 const MAX_OUTPUT: usize = 16 * 1024;
 
 /// The reply to a command, and whether files or the repository may have changed.
+#[derive(Debug)]
 pub struct Reply {
     pub text: String,
     pub changed: bool,
@@ -116,8 +117,11 @@ fn single(text: &str) -> &str {
 }
 
 /// A path inside the project. It refuses "..", absolute paths and links that leave it.
+/// It refuses the files of Git too: its hooks and its settings run programs.
 pub fn inside(root: &str, relative: &str) -> Result<PathBuf, String> {
     const OUTSIDE: &str = "Il percorso deve stare dentro il progetto.";
+    const GIT: &str = "I file di Git non si possono leggere né modificare da qui.";
+    let in_git = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
     let mut path = PathBuf::from(root);
     for part in Path::new(relative).components() {
         match part {
@@ -129,6 +133,9 @@ pub fn inside(root: &str, relative: &str) -> Result<PathBuf, String> {
             _ => return Err(OUTSIDE.into()),
         }
     }
+    if in_git(Path::new(relative)) {
+        return Err(GIT.into());
+    }
     // The nearest part that exists shows where the links really lead.
     let real_root = fs::canonicalize(root).map_err(|e| e.to_string())?;
     let existing = path
@@ -136,10 +143,11 @@ pub fn inside(root: &str, relative: &str) -> Result<PathBuf, String> {
         .find(|p| fs::symlink_metadata(p).is_ok())
         .ok_or(OUTSIDE)?;
     let real = fs::canonicalize(existing).map_err(|_| OUTSIDE)?;
-    if real.starts_with(&real_root) {
-        Ok(path)
-    } else {
-        Err(OUTSIDE.into())
+    // The real name also catches short names and links that lead into .git.
+    match real.strip_prefix(&real_root) {
+        Ok(real) if in_git(real) => Err(GIT.into()),
+        Ok(_) => Ok(path),
+        Err(_) => Err(OUTSIDE.into()),
     }
 }
 
@@ -169,23 +177,11 @@ pub struct ProjectFile {
     exists: bool,
 }
 
-/// A file of the project named by the chat assistant. It refuses the files of Git,
-/// whose hooks run programs. `create` makes it, empty, when it is missing.
-#[tauri::command]
+/// A file of the project named by the chat assistant.
+/// `create` makes it, empty, when it is missing.
+#[tauri::command(async)]
 pub fn project_file(root: String, relative: String, create: bool) -> Result<ProjectFile, String> {
-    const GIT: &str = "I file di Git non si possono modificare.";
     let path = item(&root, &relative)?;
-    let real_root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
-    // The real name also catches short names and links that lead into .git.
-    let existing = path
-        .ancestors()
-        .find(|p| fs::symlink_metadata(p).is_ok())
-        .ok_or(GIT)?;
-    let real = fs::canonicalize(existing).map_err(|e| e.to_string())?;
-    let in_git = |p: &Path| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
-    if in_git(Path::new(&relative)) || real.strip_prefix(&real_root).is_ok_and(in_git) {
-        return Err(GIT.into());
-    }
     let exists = path.is_file();
     if create && !exists {
         if let Some(dir) = path.parent() {
@@ -330,6 +326,10 @@ fn git_summary(root: &str) -> Result<String, String> {
 
 fn commit(root: &str, message: &str) -> Result<String, String> {
     let status = repository(root)?;
+    // The choice between two versions is made where the files can be read.
+    if git::has_conflicts(&status.root)? {
+        return Err("Ci sono file in conflitto. Risolvili nell'editor.".into());
+    }
     let paths: Vec<String> = status
         .changes
         .iter()
@@ -372,8 +372,32 @@ fn diff(root: &str, relative: &str) -> Result<String, String> {
 }
 
 /// Runs one command on the open folder. `root` is `None` when no folder is open.
-pub fn execute(root: Option<&str>, command: &str, rest: &str) -> Result<Reply, String> {
+/// Without `programs` ("/run" is off) Git runs no hook: a hook may be a file of the project,
+/// or use one, and the phone can write those.
+pub fn execute(root: Option<&str>, command: &str, rest: &str, programs: bool) -> Result<Reply, String> {
     let root = root.ok_or("Nessuna cartella aperta nell'IDE.")?;
+    if programs {
+        return perform(root, command, rest);
+    }
+    let names: &[&str] = match command {
+        "/commit" => &["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"],
+        "/pull" => &["pre-merge-commit", "commit-msg", "post-merge", "pre-rebase", "post-rewrite"],
+        "/push" => &["pre-push"],
+        _ => &[],
+    };
+    let skipped = !names.is_empty() && git::has_hook(root, names);
+    // Git LFS sends its files from this hook: without it the remote would miss them.
+    if skipped && command == "/push" {
+        return Err("Il repository ha un hook pre-push, che da Telegram parte solo con /run acceso. Fai il push dall'IDE.".into());
+    }
+    let mut reply = git::without_hooks(|| perform(root, command, rest))?;
+    if skipped {
+        reply.text.push_str("\nGli hook del repository non sono partiti, perché /run è spento.");
+    }
+    Ok(reply)
+}
+
+fn perform(root: &str, command: &str, rest: &str) -> Result<Reply, String> {
     let args = words(rest);
     let arg = |i: usize, usage: &str| {
         args.get(i)
@@ -399,8 +423,12 @@ pub fn execute(root: Option<&str>, command: &str, rest: &str) -> Result<Reply, S
                 .split_once('\n')
                 .ok_or_else(|| format!("Uso: {command} file, poi il testo dalla riga sotto."))?;
             let path = item(root, single(name))?;
+            // Appending keeps the encoding the file has.
+            let mut encoding = None;
             let mut content = if command == "/aggiungi" && path.exists() {
-                let mut old = files::read_file(string(&path))?.content;
+                let file = files::read_file(string(&path))?;
+                encoding = Some(file.encoding.to_string());
+                let mut old = file.content;
                 if !old.is_empty() && !old.ends_with('\n') {
                     old.push('\n');
                 }
@@ -410,7 +438,13 @@ pub fn execute(root: Option<&str>, command: &str, rest: &str) -> Result<Reply, S
             };
             content.push_str(body);
             content.push('\n');
-            files::write_file(string(&path), content, None)?;
+            files::write_file(string(&path), content, None, encoding).map_err(|e| {
+                if e == crate::encoding::UNENCODABLE {
+                    "Il file è in Windows-1252 e il testo ha caratteri che non può contenere.".into()
+                } else {
+                    e
+                }
+            })?;
             done(format!("Salvato {}.", shown(root, &string(&path))))
         }
         "/nuovo" => {
@@ -426,7 +460,10 @@ pub fn execute(root: Option<&str>, command: &str, rest: &str) -> Result<Reply, S
         "/rinomina" => {
             let usage = "/rinomina percorso nuovo-nome";
             let from = item(root, arg(0, usage)?)?;
-            let path = files::rename_path(string(&from), arg(1, usage)?.into())?;
+            let name = arg(1, usage)?;
+            // The new name follows the same rules: a folder must not become ".git".
+            inside(root, name)?;
+            let path = files::rename_path(string(&from), name.into())?;
             done(format!("Ora si chiama {}.", shown(root, &path)))
         }
         "/sposta" => {
@@ -465,7 +502,7 @@ pub fn execute(root: Option<&str>, command: &str, rest: &str) -> Result<Reply, S
         "/diff" => read(diff(root, rest)?),
         "/commit" => done(commit(root, rest.trim())?),
         "/pull" => {
-            git::pull(&repository(root)?.root)?;
+            git::pull_or_undo(&repository(root)?.root)?;
             done("Pull completato.")
         }
         "/push" => {
@@ -530,7 +567,7 @@ mod tests {
         let (root, dir) = project("commands");
         let run = |text: &str| {
             let (command, rest) = parse(text);
-            execute(Some(&dir), &command, rest).map(|r| r.text)
+            execute(Some(&dir), &command, rest, false).map(|r| r.text)
         };
         run("/scrivi sub/a b.txt\nuno").unwrap();
         run("/aggiungi \"sub/a b.txt\"\ndue").unwrap();
@@ -544,7 +581,125 @@ mod tests {
         assert!(run("/cerca due").unwrap().contains("c.txt:2: due"));
         assert!(run("/cat ../x").is_err());
         assert!(run("/boh").is_err());
-        assert!(execute(None, "/ls", "").is_err());
+        assert!(execute(None, "/ls", "", false).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A repository with one commit.
+    fn repository_of(name: &str) -> (PathBuf, String) {
+        let (root, dir) = project(name);
+        fs::write(root.join("a.txt"), "uno\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.name", "Prova"],
+            &["config", "user.email", "prova@example.com"],
+            &["config", "core.hooksPath", ".git/hooks"],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "uno"],
+        ] {
+            assert!(Command::new("git").current_dir(&root).args(args).status().unwrap().success());
+        }
+        (root, dir)
+    }
+
+    #[test]
+    fn keeps_the_phone_out_of_git() {
+        let (root, dir) = repository_of("git-files");
+        let config = fs::read(root.join(".git/config")).unwrap();
+        // Its own second name, whether or not the disk gives short names.
+        let link = Command::new("cmd").args(["/c", "mklink", "/J", "link", ".git"]).current_dir(&root).output();
+        assert!(link.unwrap().status.success());
+        fs::write(root.join("hooks"), "x").unwrap();
+        for text in [
+            "/scrivi .git/hooks/pre-commit\nx",
+            "/scrivi .GIT/config\nx",
+            "/scrivi sub/.git/config\nx",
+            "/scrivi sub/../.git/config\nx",
+            "/scrivi link/config\nx",
+            "/aggiungi .git/config\nx",
+            "/nuovo .git/nuovo",
+            "/nuovo sub/.git",
+            "/cartella .git/nuova",
+            "/cartella sub/.git",
+            "/rinomina .git/config vecchio",
+            "/rinomina sub .git",
+            "/sposta hooks .git",
+            "/sposta hooks link",
+            "/sposta .git/config .",
+            "/copia .git/config",
+            "/elimina .git",
+            "/elimina .git/config",
+            "/cat .git/config",
+            "/ls .git",
+        ] {
+            let (command, rest) = parse(text);
+            for programs in [false, true] {
+                assert!(execute(Some(&dir), &command, rest, programs).is_err(), "{text}");
+            }
+        }
+        assert_eq!(fs::read(root.join(".git/config")).unwrap(), config);
+        assert!(!root.join("sub/.git").exists() && root.join("hooks").exists());
+        // Names that only look alike.
+        execute(Some(&dir), "/scrivi", ".gitignore\nlink", false).unwrap();
+        execute(Some(&dir), "/cartella", ".github", false).unwrap();
+        execute(Some(&dir), "/scrivi", ".github/a.yml\nx", false).unwrap();
+        fs::remove_dir(root.join("link")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hooks_need_the_run_command() {
+        let (root, dir) = repository_of("hooks");
+        let tell = |command: &str, rest: &str, programs| {
+            execute(Some(&dir), command, rest, programs).map(|r| r.text)
+        };
+        // The hooks may be files of the project, as with Husky.
+        let config = ["config", "core.hooksPath", ".husky"];
+        assert!(Command::new("git").current_dir(&root).args(config).status().unwrap().success());
+        tell("/cartella", ".husky", false).unwrap();
+        // The open folder may be inside the repository.
+        let inner = string(&root.join("sub"));
+        tell("/scrivi", ".husky/pre-commit\n#!/bin/sh\necho x > eseguito.txt", false).unwrap();
+        let text = execute(Some(&inner), "/commit", "due", false).unwrap().text;
+        assert!(text.contains("non sono partiti"), "{text}");
+        assert!(!root.join("eseguito.txt").exists());
+
+        tell("/scrivi", "b.txt\nx", true).unwrap();
+        let text = tell("/commit", "tre", true).unwrap();
+        assert!(!text.contains("non sono partiti"), "{text}");
+        assert!(root.join("eseguito.txt").exists());
+
+        // Without a pre-push hook the push works, also with "/run" off.
+        let remote = std::env::temp_dir().join(format!("text-editor-hooks-remote-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&remote);
+        let address = string(&remote);
+        for args in [&["init", "-q", "--bare", &address][..], &["remote", "add", "origin", &address]] {
+            assert!(Command::new("git").current_dir(&root).args(args).status().unwrap().success());
+        }
+        assert_eq!(tell("/push", "", false).unwrap(), "Push completato.");
+        assert!(fs::read_dir(remote.join("refs/heads")).unwrap().next().is_some());
+        fs::remove_dir_all(remote).unwrap();
+
+        tell("/scrivi", ".husky/pre-push\n#!/bin/sh\necho x > push.txt", false).unwrap();
+        assert!(tell("/push", "", false).unwrap_err().contains("pre-push"));
+        assert!(!root.join("push.txt").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_cannot_pose_as_a_repository() {
+        let (root, dir) = project("finto");
+        let run = |text: &str| {
+            let (command, rest) = parse(text);
+            execute(Some(&dir), &command, rest, false).map(|r| r.text)
+        };
+        run("/cartella objects").unwrap();
+        run("/cartella refs").unwrap();
+        run("/scrivi HEAD\nref: refs/heads/main").unwrap();
+        run("/scrivi config\n[core]\nbare = false\nworktree = .\n[filter \"x\"]\nclean = echo x > eseguito.txt; cat").unwrap();
+        run("/scrivi .gitattributes\n* filter=x").unwrap();
+        assert!(run("/commit prova").is_err());
+        assert!(!root.join("eseguito.txt").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

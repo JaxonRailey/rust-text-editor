@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyButton from "./CopyButton.svelte";
   import { onMount, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import {
@@ -36,6 +37,7 @@
     catalog,
     loadModels,
     modelOptions,
+    prefs,
     provider,
     providerName,
     splitRef,
@@ -104,14 +106,18 @@
   const atw = $derived(slashing ? null : atWord(input, caret));
   const files = $derived(atw ? matchPaths(projectPaths, atw.query) : []);
   const atMenu = $derived(!!atw && !dismissed && files.length > 0);
+  // A boolean changes only when the menu opens or closes, not at each letter.
+  const atOpen = $derived(!!atw);
   $effect(() => {
-    if (!atw) return;
+    if (!atOpen) return;
     const folder = root;
     if (!folder) return void (projectPaths = []);
+    let stale = false;
     folderFiles(folder).then(
-      (found) => (projectPaths = pathChoices(found.map((f) => f.relative))),
-      () => (projectPaths = []),
+      (found) => !stale && (projectPaths = pathChoices(found.map((f) => f.relative))),
+      () => !stale && (projectPaths = []),
     );
+    return () => (stale = true);
   });
   // One list for the open menu: commands after a "/", files and folders after an "@".
   const count = $derived(atMenu ? files.length : choices.length);
@@ -252,7 +258,10 @@
         if (empty) error = empty;
         finish();
         if (edited) await applyAnswer(edited, index);
-        report(payload.error ?? empty);
+        else if (payload.error && answered && parseAnswer(messages[index].content).edits.length) {
+          results[index] = { ok: false, text: "Nessun file modificato: la risposta è incompleta." };
+        }
+        report(payload.error ?? empty, answered);
         scrollIfFollowing(follow);
       }
     });
@@ -305,7 +314,7 @@
       );
       results[index] = {
         ok: true,
-        text: `Modificato: ${[...files.keys()].join(", ")}. Ctrl+Z annulla. Da salvare.`,
+        text: `Modificato: ${[...files.keys()].join(", ")}. Ctrl+Z annulla. Da salvare${prefs.autoSave ? ": il salvataggio automatico aspetta il tuo Ctrl+S" : ""}.`,
       };
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
@@ -313,15 +322,16 @@
     }
   }
 
-  /** Sends the outcome of a question from Telegram back to the phone. */
-  function report(failure: string | null) {
+  /** Sends the outcome of a question from Telegram back to the phone. After a failure,
+   *  `answered` tells that a part of the answer had arrived: it goes too. */
+  function report(failure: string | null, answered = false) {
     if (remote === null) return;
     const id = remote;
     remote = null;
-    if (failure) return void telegramAiReply(id, null, failure);
+    if (failure && !answered) return void telegramAiReply(id, null, failure);
     const last = messages.length - 1;
     const answer = parseAnswer(messages[last]?.content ?? "").display.trim();
-    const text = [answer, results[last]?.text].filter(Boolean).join("\n\n");
+    const text = [answer, results[last]?.text, failure].filter(Boolean).join("\n\n");
     void telegramAiReply(id, text, null);
   }
 
@@ -580,7 +590,7 @@
     </div>
   {/if}
 
-  {#if error || provider.error}<div class="error banner"><Icon name="alert" size={14} /> <span>{error || provider.error}</span></div>{/if}
+  {#if error || provider.error}<div class="error banner"><Icon name="alert" size={14} /> <span>{error || provider.error}</span><CopyButton text={error || provider.error || ""} /></div>{/if}
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="composer" class:busy onmousedown={focusField}>

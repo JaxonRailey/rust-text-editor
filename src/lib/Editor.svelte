@@ -5,11 +5,15 @@
     content: string;
     saved: string;
     eol: "\n" | "\r\n";
+    /** How the file is written back. */
+    encoding: import("./api").Encoding;
     mtime: number;
     /** Markdown shown formatted instead of as text. */
     preview?: boolean;
     /** The live picture of an SVG is closed. */
     svgHidden?: boolean;
+    /** Changed by the assistant: the automatic save waits until the user saves. */
+    review?: boolean;
   }
 </script>
 
@@ -18,12 +22,15 @@
   import { isolateHistory } from "@codemirror/commands";
   import { Annotation, Compartment, EditorState, Transaction } from "@codemirror/state";
   import { EditorView, highlightWhitespace, type Command } from "@codemirror/view";
+  import { indentUnit } from "@codemirror/language";
   import { editorSetup } from "./editorKeys";
-  import { formatText } from "./format";
+  import { conflictView } from "./conflictView";
+  import { indentOf, type ConfigFile } from "./fileStyle";
+  import { canFormat, formatText } from "./format";
   import { languageFor } from "./languages";
   import { isMarkdown, markdownPreview } from "./markdownPreview";
   import { editorTheme } from "./editorTheme";
-  import { baseName } from "./api";
+  import { baseName, styleFiles } from "./api";
   import { prefs } from "./settings.svelte";
 
   let { doc, open }: { doc: Doc; open: string[] } = $props();
@@ -35,6 +42,7 @@
   // One state per open file keeps undo history and cursor position.
   const states = new Map<string, EditorState>();
   const language = new Compartment();
+  const indentation = new Compartment();
   const wrapping = new Compartment();
   const whitespace = new Compartment();
   // Alt+Z changes the wrapping until the setting changes again.
@@ -55,6 +63,20 @@
     wrapping.reconfigure(wrapExtension()),
     whitespace.reconfigure(whitespaceExtension()),
   ];
+
+  /** The indentation of a file: what its project asks for, or what its text already has. */
+  function indentExtension(path: string, text: string, files: ConfigFile[] = []) {
+    const { tabs, size } = indentOf(files, path, text, canFormat(path));
+    return [indentUnit.of(tabs ? "\t" : " ".repeat(size)), EditorState.tabSize.of(size)];
+  }
+
+  /** Reads the style files again each time a file comes in front. */
+  async function loadIndent(path: string) {
+    const files = await styleFiles(path).catch(() => []);
+    if (!view || current !== path) return;
+    const text = view.state.doc.toString();
+    view.dispatch({ effects: indentation.reconfigure(indentExtension(path, text, files)) });
+  }
 
   /** Runs an editor command from outside, for the Ctrl+K chords. */
   export function run(command: Command) {
@@ -93,6 +115,7 @@
     current = map(current);
     previewing = previewing && isMarkdown(current);
     loadLanguage(current);
+    void loadIndent(current);
   }
 
   /** Shows the new text of a file that changed on disk. */
@@ -141,8 +164,8 @@
     target.content = text;
   }
 
-  /** Formats the whole file in one step, so Ctrl+Z undoes it. */
-  export async function format() {
+  /** Formats the whole file in one step, so Ctrl+Z undoes it. Returns a note for the user. */
+  export async function format(): Promise<string | undefined> {
     if (!view) return;
     const path = current;
     const before = view.state.doc;
@@ -150,13 +173,15 @@
     // The user may have typed or switched file in the meantime.
     if (!view || current !== path || view.state.doc !== before) return;
     const old = before.toString();
-    if (result.text === old) return;
+    if (result.text === old) return result.note;
     view.dispatch({
       changes: difference(old, result.text),
       selection: { anchor: result.cursor },
       scrollIntoView: true,
       userEvent: "input.format",
     });
+    void loadIndent(path);
+    return result.note;
   }
 
   export function focus() {
@@ -176,10 +201,13 @@
     return EditorState.create({
       doc: target.content,
       extensions: [
+        // Before the setup, whose own indentation is only a default.
+        indentation.of(indentExtension(target.path, target.content)),
         editorSetup,
         wrapping.of(wrapExtension()),
         whitespace.of(whitespaceExtension()),
         editorTheme,
+        conflictView,
         language.of([]),
         EditorView.updateListener.of((update) => {
           if (!update.docChanged) return;
@@ -236,6 +264,7 @@
     // A cached state may predate the last Alt+Z or settings change.
     view.dispatch({ effects: settings() });
     loadLanguage(current);
+    void loadIndent(current);
     view.focus();
   }
 

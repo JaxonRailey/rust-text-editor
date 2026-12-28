@@ -1,5 +1,30 @@
-// Pure helper for the Git panel: the change tree.
+// Pure helpers for the views of Git: the change tree and the letters of the changes.
 import type { Change } from "./api";
+
+/** Porcelain codes of the files with a merge conflict. */
+const CONFLICTS = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"]);
+export const isConflict = (code: string) => CONFLICTS.has(code);
+
+const LABELS: Record<string, [string, string, string]> = {
+  M: ["M", "modified", "Modificato"],
+  T: ["T", "modified", "Tipo cambiato"],
+  A: ["A", "added", "Aggiunto"],
+  D: ["D", "deleted", "Eliminato"],
+  R: ["R", "renamed", "Rinominato"],
+  C: ["C", "renamed", "Copiato"],
+  U: ["!", "deleted", "In conflitto"],
+  "?": ["U", "added", "Non tracciato"],
+};
+
+/** Letter, colour class and description of a porcelain status code. */
+export function changeBadge(code: string): [string, string, string] {
+  const key = isConflict(code) ? "U" : (code.trim()[0] ?? "M");
+  return LABELS[key] ?? [code.trim(), "modified", code];
+}
+
+/** What to know after a branch with a remote one has a new name. */
+export const renamedNote = (left: string) =>
+  `Sul remote resta ${left}, con il nome vecchio. Il prossimo Push crea il branch con il nome nuovo.`;
 
 export interface ChangeFolder {
   kind: "dir";
@@ -18,6 +43,35 @@ export interface ChangeFile {
 }
 
 export type ChangeNode = ChangeFolder | ChangeFile;
+
+/** Files grouped under the whole path of their folder; "" is the root of the repository. */
+export interface FileGroup<T> {
+  path: string;
+  files: T[];
+}
+
+/** Groups files by folder: the root first, then the folders, each one before those it contains. */
+export function groupByFolder<T extends { path: string }>(files: T[], limit = Infinity): FileGroup<T>[] {
+  const sorted = files
+    .map((file) => ({ file, parts: file.path.toLowerCase().split("/") }))
+    .sort((a, b) => {
+      for (let i = 0; ; i++) {
+        const [lastA, lastB] = [i === a.parts.length - 1, i === b.parts.length - 1];
+        // In a folder its own files come before its folders.
+        if (lastA !== lastB) return lastA ? -1 : 1;
+        const order = a.parts[i].localeCompare(b.parts[i]);
+        if (order || lastA) return order;
+      }
+    });
+  const groups = new Map<string, FileGroup<T>>();
+  for (const { file } of sorted.slice(0, limit)) {
+    const path = file.path.slice(0, Math.max(0, file.path.lastIndexOf("/")));
+    const group = groups.get(path);
+    if (group) group.files.push(file);
+    else groups.set(path, { path, files: [file] });
+  }
+  return [...groups.values()];
+}
 
 /** Builds the folder tree of the changes, sorted like the file explorer. */
 export function changeTree(changes: Change[]): ChangeNode[] {

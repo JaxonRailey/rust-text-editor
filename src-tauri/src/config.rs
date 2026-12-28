@@ -2,6 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 
 /// Instructions used when the user has not written their own.
@@ -26,6 +27,8 @@ pub struct Provider {
     pub api_key: String,
     /// Model names offered in the chat.
     pub models: Vec<String>,
+    /// A disabled provider stays saved, but the chat does not offer or use it.
+    pub disabled: bool,
 }
 
 /// Where and how a chat request is sent.
@@ -36,25 +39,12 @@ pub struct Endpoint {
     pub model: String,
 }
 
-/// A model of a provider is written `provider id::model name`.
-pub fn model_ref(provider: &str, model: &str) -> String {
-    format!("{provider}::{model}")
-}
-
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Config {
     pub providers: Vec<Provider>,
     /// The default model, as a reference (`provider id::model name`).
     pub model: String,
-    // The first versions kept a single provider here. They are read once, moved into
-    // `providers` by `migrate`, and never written again.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub base_url: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub models: Vec<String>,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub api_key: String,
     /// Instructions sent before every chat request.
     pub system_prompt: String,
     /// Bot token from @BotFather. Like the key, it never reaches the frontend.
@@ -71,35 +61,6 @@ fn host_name(base_url: &str) -> String {
 }
 
 impl Config {
-    /// Moves the single provider of an older file into the list.
-    fn migrate(&mut self) {
-        if self.base_url.is_empty() {
-            return;
-        }
-        let name = host_name(&self.base_url);
-        let provider = Provider {
-            id: "p1".into(),
-            name,
-            base_url: std::mem::take(&mut self.base_url),
-            api_key: std::mem::take(&mut self.api_key),
-            models: std::mem::take(&mut self.models),
-        };
-        // The old default model is a plain name.
-        if !self.model.is_empty() && !self.model.contains("::") {
-            if !provider.models.contains(&self.model) {
-                // Kept in the list, so the choice stays visible.
-                let mut models = provider.models.clone();
-                models.insert(0, self.model.clone());
-                self.providers.push(Provider { models, ..provider });
-            } else {
-                self.providers.push(provider);
-            }
-            self.model = model_ref("p1", &self.model);
-        } else {
-            self.providers.push(provider);
-        }
-    }
-
     /// The address, key and model of a request: the model asked for, or the default one.
     pub fn endpoint(&self, wanted: Option<&str>) -> Result<Endpoint, String> {
         let reference = wanted.map(str::trim).filter(|m| !m.is_empty()).unwrap_or(&self.model);
@@ -114,6 +75,9 @@ impl Config {
         let Some((provider, model)) = provider else {
             return Err("Il provider di questo modello non esiste più: scegli un altro modello.".into());
         };
+        if provider.disabled {
+            return Err(format!("Il provider {} è disattivato: attivalo nelle impostazioni.", provider.name));
+        }
         Ok(Endpoint {
             base_url: provider.base_url.clone(),
             api_key: provider.api_key.clone(),
@@ -138,6 +102,7 @@ pub struct PublicProvider {
     base_url: String,
     models: Vec<String>,
     has_key: bool,
+    disabled: bool,
 }
 
 #[derive(Serialize)]
@@ -162,6 +127,7 @@ impl From<Config> for PublicConfig {
                     name: p.name,
                     base_url: p.base_url,
                     models: p.models,
+                    disabled: p.disabled,
                 })
                 .collect(),
             model: c.model,
@@ -179,10 +145,6 @@ fn read(path: &Path) -> Result<Config, String> {
     match fs::read_to_string(path) {
         // The error text must not echo the file content: it holds the key.
         Ok(text) => serde_json::from_str::<Config>(&text)
-            .map(|mut config| {
-                config.migrate();
-                config
-            })
             .map_err(|_| "config.json non valido.".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(e.to_string()),
@@ -194,8 +156,12 @@ fn write(path: &Path, config: &Config) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
-    fs::write(path, text).map_err(|e| e.to_string())
+    crate::disk::write(path, text.as_bytes()).map_err(|e| e.to_string())
 }
+
+/// Held while the file is read, changed and written: the settings and the pairing of
+/// Telegram run together, and the last one to write would undo the other.
+static CHANGE: Mutex<()> = Mutex::new(());
 
 pub fn load(app: &AppHandle) -> Result<Config, String> {
     read(&path(app)?)
@@ -203,10 +169,14 @@ pub fn load(app: &AppHandle) -> Result<Config, String> {
 
 /// Changes some settings and keeps the others.
 pub fn update(app: &AppHandle, change: impl FnOnce(&mut Config)) -> Result<(), String> {
-    let path = path(app)?;
-    let mut config = read(&path)?;
+    update_file(&path(app)?, change)
+}
+
+fn update_file(path: &Path, change: impl FnOnce(&mut Config)) -> Result<(), String> {
+    let _lock = CHANGE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut config = read(path)?;
     change(&mut config);
-    write(&path, &config)
+    write(path, &config)
 }
 
 #[tauri::command]
@@ -223,6 +193,7 @@ pub struct ProviderInput {
     base_url: String,
     models: Vec<String>,
     api_key: Option<String>,
+    disabled: bool,
 }
 
 /// Builds the stored list: keys that were not retyped stay, ids stay unique.
@@ -260,7 +231,7 @@ fn merge_providers(old: &[Provider], input: Vec<ProviderInput>) -> Result<Vec<Pr
                 models.push(model);
             }
         }
-        providers.push(Provider { id, name, base_url, api_key, models });
+        providers.push(Provider { id, name, base_url, api_key, models, disabled: item.disabled });
     }
     Ok(providers)
 }
@@ -273,6 +244,7 @@ pub fn save_config(
     model: String,
     system_prompt: String,
 ) -> Result<PublicConfig, String> {
+    let _lock = CHANGE.lock().unwrap_or_else(|e| e.into_inner());
     let path = path(&app)?;
     // A broken file must not be replaced: it may hold the Telegram token.
     let old = read(&path)?;
@@ -313,19 +285,25 @@ pub struct Features {
     pub telegram: bool,
     pub ai: bool,
     pub terminal: bool,
+    /// `/run` from the paired Telegram chat: any command, on this PC.
+    pub telegram_run: bool,
 }
 
-/// A missing entry is on. A file that cannot be understood turns everything off,
+/// A missing entry is on, except `/run` from Telegram, which the user must turn on. A file that cannot be understood turns everything off,
 /// so a mistake never enables a remote command the user had disabled.
 fn parse_features(text: &str) -> Features {
     let json = serde_json::from_str::<serde_json::Value>(text).ok();
     let valid = json.as_ref().is_some_and(serde_json::Value::is_object);
-    let on = |name: &str| valid && json.as_ref().is_some_and(|j| j[name].as_bool().unwrap_or(true));
+    let read = |name: &str, missing: bool| {
+        valid && json.as_ref().is_some_and(|j| j[name].as_bool().unwrap_or(missing))
+    };
+    let on = |name: &str| read(name, true);
     Features {
         git: on("features.git"),
         telegram: on("features.telegram"),
         ai: on("features.ai"),
         terminal: on("features.terminal"),
+        telegram_run: read("features.telegramRun", false),
     }
 }
 
@@ -366,7 +344,7 @@ pub fn settings_path(app: AppHandle) -> Result<String, String> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        fs::write(&path, "{}\n").map_err(|e| e.to_string())?;
+        crate::disk::write(&path, b"{}\n").map_err(|e| e.to_string())?;
     }
     Ok(path.to_string_lossy().into_owned())
 }
@@ -376,13 +354,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changes_made_together_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("text-editor-config-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("config.json");
+        std::thread::scope(|s| {
+            for i in 0..8 {
+                let path = &path;
+                s.spawn(move || update_file(path, |c| c.model.push_str(&i.to_string())).unwrap());
+            }
+        });
+        let mut all: Vec<char> = read(&path).unwrap().model.chars().collect();
+        all.sort_unstable();
+        assert_eq!(all.iter().collect::<String>(), "01234567");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reads_the_features() {
-        let all = |on| Features { git: on, telegram: on, ai: on, terminal: on };
+        let all = |on| Features { git: on, telegram: on, ai: on, terminal: on, telegram_run: false };
         assert_eq!(parse_features("{}"), all(true));
         assert_eq!(parse_features("{ broken"), all(false));
         assert_eq!(parse_features("[]"), all(false));
         let some = parse_features(r#"{"features.git": false, "features.ai": true}"#);
         assert_eq!(some, Features { git: false, ..all(true) });
+        // Only a clear "true" lets the chat run commands.
+        assert!(parse_features(r#"{"features.telegramRun": true}"#).telegram_run);
+        assert!(!parse_features(r#"{"features.telegramRun": "true"}"#).telegram_run);
     }
 
     #[test]
@@ -397,38 +395,17 @@ mod tests {
                 base_url: "https://uno.example/v1".into(),
                 api_key: "test-key".into(),
                 models: vec!["m".into()],
+                disabled: true,
             }],
             model: "p1::m".into(),
             ..Config::default()
         };
         write(&file, &config).unwrap();
         assert_eq!(read(&file).unwrap(), config);
-        // A file written before the system prompt existed still loads.
-        fs::write(&file, r#"{"base_url":"u","model":"m","api_key":""}"#).unwrap();
+        // A file written by hand may leave something out.
+        fs::write(&file, r#"{"model":"p1::m"}"#).unwrap();
         assert_eq!(read(&file).unwrap().system_prompt, "");
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn moves_the_single_provider_of_an_old_file() {
-        let old = r#"{"base_url":"https://api.openai.com/v1","model":"gpt-x","models":["a","b"],"api_key":"k","telegram_token":"t"}"#;
-        let mut config: Config = serde_json::from_str(old).unwrap();
-        config.migrate();
-        assert_eq!(config.providers.len(), 1);
-        let p = &config.providers[0];
-        assert_eq!((p.id.as_str(), p.name.as_str(), p.api_key.as_str()), ("p1", "api.openai.com", "k"));
-        assert_eq!(p.models, ["gpt-x", "a", "b"]);
-        assert_eq!(config.model, "p1::gpt-x");
-        assert_eq!(config.telegram_token, "t");
-        // Written again, the old fields are gone.
-        let saved = serde_json::to_value(&config).unwrap();
-        for old in ["base_url", "models", "api_key"] {
-            assert!(saved.get(old).is_none(), "{old}");
-        }
-        // Migrating twice changes nothing.
-        let before = config.clone();
-        config.migrate();
-        assert_eq!(config, before);
     }
 
     #[test]
@@ -450,6 +427,10 @@ mod tests {
         let other = config.endpoint(Some("b::org/m:2")).unwrap();
         assert_eq!((other.base_url.as_str(), other.api_key.as_str(), other.model.as_str()), ("https://b/v1", "", "org/m:2"));
         assert!(config.endpoint(Some("zz::m")).is_err());
+        let mut off = config.clone();
+        off.providers[1].disabled = true;
+        assert!(off.endpoint(Some("b::m")).is_err());
+        assert!(off.endpoint(Some("a::m")).is_ok());
         assert!(config.endpoint(Some("senza-provider")).is_err());
         assert!(Config::default().endpoint(None).is_err());
     }
@@ -468,6 +449,7 @@ mod tests {
             base_url: url.into(),
             models: vec![" m ".into(), "m".into(), "".into()],
             api_key: key.map(Into::into),
+            disabled: false,
         };
         let same = merge_providers(&old, vec![input("a", "https://a/v1/", None)]).unwrap();
         assert_eq!(same[0].api_key, "secret");

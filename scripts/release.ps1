@@ -30,20 +30,6 @@ if (-not (Test-Path $Key)) {
     if ($LASTEXITCODE -ne 0) { throw "Generazione della chiave non riuscita." }
 }
 
-# A copy in clear text in PROJECT.md, only while Git ignores that file.
-$notes = Join-Path $root "PROJECT.md"
-if ((Test-Path $passFile) -and (Test-Path $notes)) {
-    $label = "- Password della chiave di firma:"
-    if (-not [IO.File]::ReadAllText($notes).Contains($label)) {
-        git check-ignore -q PROJECT.md
-        if ($LASTEXITCODE -ne 0) { throw "PROJECT.md non e' escluso da Git: password non scritta." }
-        $plain = Get-Plain (Get-Content $passFile | ConvertTo-SecureString)
-        [IO.File]::AppendAllText($notes, "`n## Segreti`n$label ``$plain```n", $utf8)
-        $plain = $null
-        Write-Host "Password scritta in PROJECT.md."
-    }
-}
-
 # The public key goes into the app: it is safe to commit.
 $pub = (Get-Content "$Key.pub" -Raw).Trim()
 $text = [IO.File]::ReadAllText($confPath)

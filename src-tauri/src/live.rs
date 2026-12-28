@@ -14,8 +14,19 @@ use std::time::Duration;
 const FIRST_PORT: u16 = 5500;
 const EVENTS: &str = "/__ide_live";
 const SCRIPT: &str = "/__ide_live.js";
-const SCRIPT_BODY: &str =
-    "new EventSource(\"/__ide_live\").onmessage = () => location.reload();\n";
+/// Sent with every answer. Another site open in the browser cannot load a file of the folder
+/// as its own script or picture, and a file is only what its type says.
+const PROTECTION: &str = "Cross-Origin-Resource-Policy: same-origin\r\nX-Content-Type-Options: nosniff\r\n";
+/// Reloads the page at each change. In the browser tab of the editor (and in no other
+/// page that frames it) it also tells the address, which the editor cannot read by itself.
+const SCRIPT_BODY: &str = r#"new EventSource("/__ide_live").onmessage = () => location.reload();
+const host = location.ancestorOrigins?.[0];
+if (host === "http://tauri.localhost" || host === "http://localhost:1420") {
+  const tell = () => parent.postMessage({ idePage: location.href }, host);
+  addEventListener("hashchange", tell);
+  addEventListener("pageshow", tell);
+}
+"#;
 
 struct Shared {
     root: PathBuf,
@@ -80,12 +91,17 @@ fn start(root: &Path, first: u16) -> Result<Server, String> {
             return;
         }
         let ignored = |path: &PathBuf| {
+            // A save goes through another file for a moment: the page would load twice.
+            if crate::watch::is_passing(&path.to_string_lossy()) {
+                return true;
+            }
             path.strip_prefix(&watched.root).is_ok_and(|p| {
                 p.components()
                     .any(|c| c.as_os_str() == ".git" || c.as_os_str() == "node_modules")
             })
         };
-        if !event.paths.iter().all(ignored) {
+        // Windows tells of lost changes without a path.
+        if event.need_rescan() || !event.paths.iter().all(ignored) {
             watched.changes.fetch_add(1, Ordering::Relaxed);
         }
     })
@@ -174,7 +190,7 @@ fn respond(
 ) -> std::io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{PROTECTION}\
          Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         content.len()
     )?;
@@ -187,9 +203,10 @@ fn respond(
 /// Server-sent events: one message after the folder has changed and settled.
 fn events(mut stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let mut seen = shared.changes.load(Ordering::Relaxed);
-    stream.write_all(
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-          Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{PROTECTION}\
+         Cache-Control: no-store\r\nConnection: close\r\n\r\n",
     )?;
     let mut idle = 0;
     while !shared.stop.load(Ordering::Relaxed) {
@@ -344,7 +361,7 @@ fn file(stream: &mut TcpStream, shared: &Shared, url: &str, body: bool) -> std::
             let location = format!("/{}/", url.trim_start_matches('/'));
             return write!(
                 stream,
-                "HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\n\
+                "HTTP/1.1 301 Moved Permanently\r\nLocation: {location}\r\n{PROTECTION}\
                  Content-Length: 0\r\nConnection: close\r\n\r\n"
             );
         }
@@ -363,8 +380,8 @@ fn file(stream: &mut TcpStream, shared: &Shared, url: &str, body: bool) -> std::
     }
 }
 
-/// Opens a URL that this module built in the default browser.
-fn open_browser(url: &str) -> Result<(), String> {
+/// Opens a URL that the backend built in the default browser.
+pub(crate) fn open_browser(url: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -389,27 +406,45 @@ fn open_browser(url: &str) -> Result<(), String> {
     }
 }
 
-/// Starts the server on the first free port from 5500, opens the browser on
-/// `page` (an HTML file inside `root`) or on the folder, and returns the port.
+/// Opens a web page in the default browser. Only web addresses: Windows would run
+/// a program or open a file just as well.
+#[tauri::command]
+pub async fn open_page(url: String) -> Result<(), String> {
+    open_browser(&web_url(&url)?)
+}
+
+fn web_url(url: &str) -> Result<String, String> {
+    match reqwest::Url::parse(url) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(url.into()),
+        _ => Err("Indirizzo non valido.".into()),
+    }
+}
+
+/// Starts the server on the first free port from 5500 and returns the port. With
+/// `browser` it also opens the default browser on `page` (an HTML file inside
+/// `root`) or on the folder.
 #[tauri::command]
 pub async fn live_start(
     state: tauri::State<'_, LiveState>,
     root: String,
     page: Option<String>,
+    browser: bool,
 ) -> Result<u16, String> {
     let mut slot = state.0.lock().map_err(|e| e.to_string())?;
     // Free the old port first, so a restart gets it back.
     *slot = None;
     let server = start(Path::new(&root), FIRST_PORT)?;
     let port = server.shared.port;
-    let relative = page
-        .and_then(|p| fs::canonicalize(p).ok())
-        .and_then(|p| {
-            let relative = p.strip_prefix(&server.shared.root).ok()?;
-            Some(relative.to_string_lossy().replace('\\', "/"))
-        })
-        .unwrap_or_default();
-    open_browser(&format!("http://127.0.0.1:{port}/{}", encode(&relative)))?;
+    if browser {
+        let relative = page
+            .and_then(|p| fs::canonicalize(p).ok())
+            .and_then(|p| {
+                let relative = p.strip_prefix(&server.shared.root).ok()?;
+                Some(relative.to_string_lossy().replace('\\', "/"))
+            })
+            .unwrap_or_default();
+        open_browser(&format!("http://127.0.0.1:{port}/{}", encode(&relative)))?;
+    }
     *slot = Some(server);
     Ok(port)
 }
@@ -463,9 +498,24 @@ mod tests {
             assert!(!answer.contains("SECRET"));
         }
         assert!(get(port, "/", "evil.example").starts_with("HTTP/1.1 403"));
+        for url in ["/", "/sub%20dir", "/sub%20dir/", "/sub%20dir/a.js", "/manca", SCRIPT] {
+            let answer = get(port, url, &host);
+            let (head, _) = answer.split_once("\r\n\r\n").unwrap();
+            assert!(head.contains("\r\nCross-Origin-Resource-Policy: same-origin"), "{url}");
+            assert!(head.contains("\r\nX-Content-Type-Options: nosniff"), "{url}");
+        }
 
         drop(server);
         fs::remove_dir_all(outer).unwrap();
+    }
+
+    #[test]
+    fn opens_only_web_addresses() {
+        assert_eq!(web_url("https://example.com/a b").unwrap(), "https://example.com/a%20b");
+        assert!(web_url("http://127.0.0.1:5500/").is_ok());
+        for url in ["C:\\Windows\\System32\\calc.exe", "file:///C:/", "calc.exe", "ms-settings:", "\\\\host\\x", ""] {
+            assert!(web_url(url).is_err(), "{url}");
+        }
     }
 
     #[test]
@@ -508,6 +558,7 @@ mod tests {
             let read = stream.read(&mut buffer).unwrap();
             assert!(read > 0);
             seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+            assert!(!seen.contains("\r\n\r\n") || seen.contains("Cross-Origin-Resource-Policy"));
             if !changed {
                 fs::write(root.join("x.css"), "a{}").unwrap();
                 changed = true;

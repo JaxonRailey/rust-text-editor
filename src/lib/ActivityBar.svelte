@@ -12,11 +12,16 @@
     changes,
     telegram,
     onselect,
+    graph,
+    repository,
+    ongraph,
     settings,
     onsettings,
     available,
     terminals,
     onterminal,
+    browser,
+    onbrowser,
   }: {
     view: View;
     /** True when the side bar is closed. */
@@ -26,6 +31,11 @@
     /** Connection state of the Telegram remote control. */
     telegram: TelegramStatus["state"];
     onselect: (view: View) => void;
+    /** True when the tab of the commit graph is in front. */
+    graph: boolean;
+    /** True when the open folder is in a Git repository: without one there is no graph. */
+    repository: boolean;
+    ongraph: () => void;
     /** True when the settings tab is in front. */
     settings: boolean;
     onsettings: () => void;
@@ -35,6 +45,9 @@
     terminals: number;
     /** Opens a new terminal tab; absent when terminals are turned off. */
     onterminal?: () => void;
+    /** True when the browser tab is in front. */
+    browser: boolean;
+    onbrowser: () => void;
   } = $props();
 
   const items: { id: View; title: string }[] = [
@@ -72,6 +85,18 @@
         <span class="state" data-state={telegram}></span>
       {/if}
     </button>
+    {#if item.id === "git"}
+      <button
+        class:on={graph}
+        title={repository ? "Grafo dei commit" : "Grafo dei commit: la cartella non è un repository Git"}
+        aria-label="Grafo dei commit"
+        data-view="graph"
+        disabled={!repository}
+        onclick={ongraph}
+      >
+        <Icon name="graph" size={22} stroke={1.5} />
+      </button>
+    {/if}
   {/each}
   {#if onterminal}
     <button
@@ -86,6 +111,15 @@
       {/if}
     </button>
   {/if}
+  <button
+    class:on={browser}
+    title="Browser: la pagina del progetto o un indirizzo web"
+    aria-label="Browser"
+    data-view="browser"
+    onclick={onbrowser}
+  >
+    <Icon name="globe" size={22} stroke={1.5} />
+  </button>
   <button
     class="gear"
     class:on={settings}
@@ -116,7 +150,7 @@
     border-radius: 0;
     color: var(--muted);
   }
-  button:hover {
+  button:hover:not(:disabled) {
     color: var(--text);
   }
   button.on {

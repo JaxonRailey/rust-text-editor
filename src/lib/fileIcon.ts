@@ -1,4 +1,3 @@
-import { languageFor } from "./languages";
 
 // Colour of the file glyph, by extension or by full name.
 const byExt: Record<string, string> = {
@@ -68,8 +67,4 @@ export function fileColor(name: string): string {
   if (byName[lower]) return byName[lower];
   const dot = lower.lastIndexOf(".");
   return (dot >= 0 && byExt[lower.slice(dot + 1)]) || "#8a93a6";
-}
-
-export function languageName(name: string): string {
-  return languageFor(name)?.name ?? "Testo semplice";
 }

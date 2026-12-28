@@ -1,6 +1,7 @@
 // The code sent with a chat question: AGENTS.md and the files the user names.
 import { baseName, within, type ContextFile } from "./api";
 import { editInstructions } from "./chatEdit";
+import { mentions } from "./mentions";
 
 interface OpenFile {
   path: string;
@@ -31,21 +32,10 @@ const relative = (path: string, root: string | null) =>
 
 const block = (name: string, content: string) => `<file path="${name}">\n${content}\n</file>`;
 
-const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 /** Most files one question may pull in by name. */
 const MAX_NAMED = 20;
 /** Most characters read from disk for one question, as `MAX_TOTAL` in `context.rs`. */
 const MAX_TOTAL = 400 * 1024;
-
-/** Whether a question names the file: by its path in the project, or by its file name. */
-function mentions(question: string, name: string) {
-  const text = question.toLowerCase().replaceAll("\\", "/");
-  const path = name.toLowerCase();
-  if (text.includes(path)) return true;
-  const base = path.slice(path.lastIndexOf("/") + 1);
-  return new RegExp(`(^|[^\\w.-])${escape(base)}($|[^\\w-]|\\.(?!\\w))`).test(text);
-}
 
 /**
  * Only `AGENTS.md` of the project, if there is one, and the files the user names in the
@@ -80,13 +70,14 @@ export async function buildContext(
     files.push({ name: unique, content });
   };
   const open = new Map(docs.map((d) => [d.path.toLowerCase(), d.content]));
-  const asked = (name: string) => questions.some((q) => mentions(q, name));
+  /** `path` is relative for the files of the project, else absolute. */
+  const asked = (path: string, folder: string | null) => questions.some((q) => mentions(q, path, folder));
   if (root) {
     // Only the names are listed: the content is read for the files that are named.
     let named = 0;
     const wanted = (await folder.list(root)).filter((f) => {
       if (f.relative.toLowerCase() === "agents.md") return true;
-      if (named >= MAX_NAMED || !asked(f.relative)) return false;
+      if (named >= MAX_NAMED || !asked(f.relative, root)) return false;
       named++;
       return true;
     });
@@ -110,8 +101,9 @@ export async function buildContext(
   // Open files the user names, even outside the project or too big for it.
   for (const doc of docs) {
     const name = relative(doc.path, root);
-    const seen = root && within(doc.path, root) ? name : doc.path;
-    if (!sent.has(doc.path.toLowerCase()) && !isSecret(seen) && asked(name)) {
+    const inside = root && within(doc.path, root);
+    const seen = inside ? name : doc.path;
+    if (!sent.has(doc.path.toLowerCase()) && !isSecret(seen) && asked(seen, inside ? root : null)) {
       add(name, doc.path, doc.content);
     }
   }

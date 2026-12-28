@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyButton from "./CopyButton.svelte";
   import { listDir, type Entry } from "./api";
   import FileIcon from "./FileIcon.svelte";
   import Icon from "./Icon.svelte";
@@ -91,7 +92,7 @@
 {/if}
 
 {#if expanded}
-  {#if error}<div class="error" style:padding-left="{depth * 24 + 30}px">{error}</div>{/if}
+  {#if error}<div class="error" style:padding-left="{depth * 24 + 30}px">{error}<CopyButton text={error} /></div>{/if}
   {#if creating && tree.editing?.kind === "create"}
     <NameInput {tree} depth={depth + 1} folder={tree.editing.folder} />
   {/if}

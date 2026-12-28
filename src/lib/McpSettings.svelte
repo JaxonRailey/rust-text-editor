@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CopyButton from "./CopyButton.svelte";
   import { onMount } from "svelte";
   import { EditorState } from "@codemirror/state";
   import { EditorView } from "@codemirror/view";
@@ -196,7 +197,7 @@
           onchange={(on) => setEnabled(server.name, on)}
         />
       </div>
-      {#if server.error}<p class="error">{server.error}</p>{/if}
+      {#if server.error}<p class="error">{server.error}<CopyButton text={server.error} /></p>{/if}
       {#if open.includes(server.name) && server.tools.length}
         <ul>
           {#each server.tools as tool (tool)}<li>{tool}</li>{/each}
@@ -217,7 +218,7 @@
   {#if invalid}
     <p class="error" role="status">JSON non valido: {invalid}</p>
   {/if}
-  {#if error}<p class="error">{error}</p>{/if}
+  {#if error}<p class="error">{error}<CopyButton text={error} /></p>{/if}
   <div class="buttons">
     <button class="btn" type="button" disabled={!path} onclick={() => onopen(path)}>
       <Icon name="file" size={14} /> Apri mcp.json

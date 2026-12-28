@@ -25,6 +25,7 @@ import {
   foldCode,
   foldGutter,
   foldKeymap,
+  getIndentUnit,
   indentOnInput,
   indentUnit,
   syntaxHighlighting,
@@ -103,17 +104,20 @@ const cursorsAtLineEnds: Command = (view) => {
   return true;
 };
 
+/** Used where the file says nothing; the editor sets the indentation of each file. */
 const INDENT = 4;
 
-/** Tab: spaces up to the next tab stop, or one level for the selected lines. */
+/** Tab: a tab, or spaces up to the next stop, as the file does; one level for selected lines. */
 const insertIndent: Command = (view) => {
   const { state } = view;
   if (state.selection.ranges.some((range) => !range.empty)) return indentMore(view);
+  const size = getIndentUnit(state);
+  const tabs = state.facet(indentUnit).startsWith("\t");
   view.dispatch(
     state.changeByRange((range) => {
       const line = state.doc.lineAt(range.head);
-      const column = countColumn(line.text, INDENT, range.head - line.from);
-      const spaces = " ".repeat(INDENT - (column % INDENT));
+      const column = countColumn(line.text, state.tabSize, range.head - line.from);
+      const spaces = tabs ? "\t" : " ".repeat(size - (column % size));
       return {
         changes: { from: range.head, insert: spaces },
         range: EditorSelection.cursor(range.head + spaces.length),
